@@ -1,0 +1,65 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+type recorder struct{ calls []string }
+
+func (r *recorder) actions() actions {
+	return actions{
+		install:   func(h, home string) error { r.calls = append(r.calls, "install "+h+" "+home); return nil },
+		uninstall: func() error { r.calls = append(r.calls, "uninstall"); return nil },
+		run:       func(h, home string) error { r.calls = append(r.calls, "run "+h+" "+home); return nil },
+	}
+}
+
+func TestNoArgsIsUsageError(t *testing.T) {
+	var r recorder
+	if err := dispatch(nil, r.actions()); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Without a host the service would be registered pointing nowhere.
+func TestInstallAndRunRequireHost(t *testing.T) {
+	for _, cmd := range []string{"install", "run"} {
+		var r recorder
+		if err := dispatch([]string{cmd}, r.actions()); err == nil || len(r.calls) != 0 {
+			t.Errorf("%s without -host: err %v, calls %v", cmd, err, r.calls)
+		}
+	}
+}
+
+// -host is written into the service command line and every URL; a name or
+// junk there must be refused before anything is installed.
+func TestHostMustBeLiteralIP(t *testing.T) {
+	for _, h := range []string{"evil.example", "1.2.3.4 -x", "192.168.222.1:8000"} {
+		var r recorder
+		if err := dispatch([]string{"install", "-host", h}, r.actions()); err == nil || len(r.calls) != 0 {
+			t.Errorf("host %q accepted: calls %v", h, r.calls)
+		}
+	}
+}
+
+func TestFlagsReachTheAction(t *testing.T) {
+	var r recorder
+	if err := dispatch([]string{"install", "-host", "192.168.222.1", "-home", `C:\Users\analyst`}, r.actions()); err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatch([]string{"uninstall"}, r.actions()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`install 192.168.222.1 C:\Users\analyst`, "uninstall"}
+	if strings.Join(r.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v", r.calls)
+	}
+}
+
+func TestUnknownCommandIsError(t *testing.T) {
+	var r recorder
+	if err := dispatch([]string{"pwn"}, r.actions()); err == nil || len(r.calls) != 0 {
+		t.Fatalf("err %v calls %v", err, r.calls)
+	}
+}

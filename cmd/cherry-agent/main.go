@@ -1,0 +1,106 @@
+// Command cherry-agent is the Cherry guest agent for the Windows sandbox VM.
+// The host serves it at /agent.exe and vm.InstallCommand bootstraps it.
+// Cross-compile: GOOS=windows go build (see `just build`).
+//
+//	cherry-agent install -host <ip>   (elevated) copy to %ProgramFiles%\Cherry, trust the host CA, start the service
+//	cherry-agent uninstall            stop and delete the service
+//	cherry-agent run -host <ip>       the service entry point; also runs in the foreground for debugging
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+
+	"github.com/anubhavg-icpl/cherry/internal/agent"
+	"github.com/anubhavg-icpl/cherry/internal/config"
+)
+
+const usage = "usage: cherry-agent install|uninstall|run -host <ip> [-home <profile dir>]"
+
+// actions are the side effects behind each subcommand, injectable so the
+// argument handling is tested without touching the SCM or the network.
+type actions struct {
+	install   func(host, home string) error
+	uninstall func() error
+	run       func(host, home string) error
+}
+
+func main() {
+	err := dispatch(os.Args[1:], actions{install: agent.Install, uninstall: agent.Uninstall, run: run})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cherry-agent:", err)
+		os.Exit(1)
+	}
+}
+
+func dispatch(args []string, a actions) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	host := fs.String("host", "", "Cherry host IP (the bridge address the guest can reach)")
+	home, _ := os.UserHomeDir()
+	homeFlag := fs.String("home", home, "profile directory whose Desktop receives samples")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	needHost := func() error {
+		// The host lands in URLs and in the service's command line, so only a
+		// literal IP is accepted (the bridge address; there is no DNS for it).
+		if _, err := netip.ParseAddr(*host); err != nil {
+			return fmt.Errorf("-host must be the Cherry host IP address, got %q", *host)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "install":
+		if err := needHost(); err != nil {
+			return err
+		}
+		return a.install(*host, *homeFlag)
+	case "uninstall":
+		return a.uninstall()
+	case "run":
+		if err := needHost(); err != nil {
+			return err
+		}
+		return a.run(*host, *homeFlag)
+	default:
+		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
+	}
+}
+
+func run(host, home string) error {
+	// Under the SCM stderr goes nowhere, so log beside the binary.
+	exe, _ := os.Executable()
+	lf, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		lf = os.Stderr
+	}
+	logger := log.New(io.MultiWriter(lf, os.Stderr), "", log.LstdFlags)
+	a, err := agent.New(agent.Config{
+		BaseURL: fmt.Sprintf("http://%s:%d", host, config.GuestPort),
+		Dest:    filepath.Join(home, "Desktop", "temp"), // samples are unpacked where the analyst looks
+		Sources: agent.SystemSources(),
+		Logf:    logger.Printf,
+	})
+	if err != nil {
+		return err
+	}
+	handled, err := agent.RunAsService(agent.ServiceName, a.Run)
+	if handled || err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	a.Run(ctx)
+	return nil
+}

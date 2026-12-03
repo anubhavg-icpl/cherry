@@ -1,0 +1,158 @@
+// Package guestapi is the HTTP API the Windows guest talks to (port 8000).
+//
+// WIRE CONTRACT with the guest agent (internal/agent); change both together:
+//
+//	GET  /agent.exe        the Windows guest agent (cmd/cherry-agent, GOOS=windows build)
+//	GET  /install          the bootstrap one-liner for an elevated cmd.exe (vm.InstallCommand)
+//	GET  /currentsession*  keepalive; body is the session uuid, or exactly "no"
+//	GET  /download*        the sample zip (db/current.zip)
+//	GET  /ca.cer           DER root CA of the host MITM proxy, for certutil -addstore root
+//	POST /api/post/<type>  keepalive; body is one JSON value, appended as an event; reply "Data received"
+//
+// Host IP: taken from the local address the guest connected to, i.e. the
+// bridge IP. That is the address the guest can reach, so no shared "srv_ip"
+// state has to be kept in sync with the VM manager (the Python's srv_ip went
+// stale or None).
+package guestapi
+
+import (
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/anubhavg-icpl/cherry/internal/session"
+)
+
+// MaxPost bounds a guest POST. proctree dumps run to a few MB; the guest
+// runs malware, so the bound is what stops it exhausting host memory.
+const MaxPost = 64 << 20
+
+type Server struct {
+	Store          *session.Store
+	AgentExe       string                     // path to the built cherry-agent.exe
+	SampleZip      string                     // path to db/current.zip
+	CACert         []byte                     // DER; nil disables /ca.cer
+	InstallCommand func(hostIP string) string // vm.InstallCommand
+	Logf           func(string, ...any)
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /agent.exe", s.agent)
+	mux.HandleFunc("GET /install", s.instCmd)
+	mux.HandleFunc("GET /ca.cer", s.ca)
+	mux.HandleFunc("POST /api/post/{typ}", s.post)
+	// Prefix routes: the guest protocol has always matched these with startswith, so
+	// keep accepting query strings or suffixes after them.
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/currentsession"):
+			s.current(w, r)
+		case strings.HasPrefix(r.URL.Path, "/download"):
+			s.download(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	return mux
+}
+
+func hostIP(r *http.Request) string {
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if h, _, err := net.SplitHostPort(a.String()); err == nil {
+			return h
+		}
+	}
+	return "localhost"
+}
+
+func text(w http.ResponseWriter, b []byte) {
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write(b)
+}
+
+func (s *Server) agent(w http.ResponseWriter, r *http.Request) {
+	f, err := os.Open(s.AgentExe)
+	if errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "guest agent not built: run `just build`", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
+	http.ServeContent(w, r, "cherry-agent.exe", fi.ModTime(), f)
+}
+
+func (s *Server) instCmd(w http.ResponseWriter, r *http.Request) {
+	text(w, []byte(s.InstallCommand(hostIP(r))))
+}
+
+func (s *Server) ca(w http.ResponseWriter, r *http.Request) {
+	if s.CACert == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pkix-cert")
+	_, _ = w.Write(s.CACert)
+}
+
+func (s *Server) current(w http.ResponseWriter, _ *http.Request) {
+	s.Store.Touch()
+	if id, active := s.Store.Current(); active {
+		text(w, []byte(id))
+		return
+	}
+	text(w, []byte("no"))
+}
+
+func (s *Server) download(w http.ResponseWriter, r *http.Request) {
+	f, err := os.Open(s.SampleZip)
+	if errors.Is(err, os.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	http.ServeContent(w, r, "current.zip", fi.ModTime(), f) // streams; no whole-file buffering
+}
+
+func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	s.Store.Touch()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPost))
+	if err != nil {
+		http.Error(w, "request too large or unreadable", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if _, err := s.Store.Append(r.PathValue("typ"), body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	text(w, []byte("Data received"))
+}
+
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	if s.Logf != nil {
+		s.Logf("guestapi: %v", err)
+	}
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}

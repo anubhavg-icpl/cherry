@@ -1,0 +1,118 @@
+package guestapi
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/anubhavg-icpl/cherry/internal/session"
+)
+
+func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	st := session.NewStore(filepath.Join(dir, "sessions"))
+	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), SampleZip: filepath.Join(dir, "current.zip"),
+		CACert: []byte{0x30, 0x82}, InstallCommand: func(ip string) string { return "cmd " + ip }}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return ts, st, dir
+}
+
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// The agent compares the body with "no"; any trailing byte would read as a session id.
+func TestCurrentSessionIsExactlyNoWhenInactive(t *testing.T) {
+	ts, st, _ := newServer(t)
+	if _, body := get(t, ts.URL+"/currentsession"); body != "no" {
+		t.Fatalf("inactive body = %q, want exactly %q", body, "no")
+	}
+	id, _ := st.Start()
+	if _, body := get(t, ts.URL+"/currentsession?x=1"); body != id {
+		t.Fatalf("active body = %q, want %q", body, id)
+	}
+	if st.LastSeen().IsZero() {
+		t.Fatal("currentsession must count as a guest keepalive")
+	}
+}
+
+// The guest can only reach the host on the bridge IP it connected to, so the
+// bootstrap must name that address, not a configured or stale one.
+func TestInstallBootstrapNamesTheAddressTheGuestConnectedTo(t *testing.T) {
+	ts, _, _ := newServer(t)
+	if _, body := get(t, ts.URL+"/install"); body != "cmd 127.0.0.1" {
+		t.Fatalf("install body = %q", body)
+	}
+}
+
+// Before `just build` there is no agent; the guest must get a clear 404, not a 500.
+func TestAgentExeMissingIs404ThenServed(t *testing.T) {
+	ts, _, dir := newServer(t)
+	if code, _ := get(t, ts.URL+"/agent.exe"); code != http.StatusNotFound {
+		t.Fatalf("status = %d", code)
+	}
+	os.WriteFile(filepath.Join(dir, "cherry-agent.exe"), []byte("MZ\x90"), 0o644)
+	if code, body := get(t, ts.URL+"/agent.exe"); code != 200 || body != "MZ\x90" {
+		t.Fatalf("got %d %q", code, body)
+	}
+}
+
+// Python appended events keyed by unix seconds and lost any two in the same second.
+func TestTwoPostsInSameSecondAreBothKept(t *testing.T) {
+	ts, st, _ := newServer(t)
+	id, _ := st.Start()
+	for _, body := range []string{`{"a":1}`, `[{"b":2}]`} {
+		res, err := http.Post(ts.URL+"/api/post/net", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != "Data received" {
+			t.Fatalf("reply = %q", b)
+		}
+	}
+	evs, err := st.Load(id)
+	if err != nil || len(evs) != 2 || evs[0].Type != "net" {
+		t.Fatalf("events = %+v, err %v", evs, err)
+	}
+}
+
+// Python crashed the handler thread (no reply) on bad JSON.
+func TestInvalidJSONPostIs400NotACrash(t *testing.T) {
+	ts, st, _ := newServer(t)
+	st.Start()
+	res, err := http.Post(ts.URL+"/api/post/net", "application/json", strings.NewReader("{nope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+}
+
+// Python returned a 500 traceback when no sample had been uploaded yet.
+func TestDownloadWithoutSampleIs404AndServesZipAfterUpload(t *testing.T) {
+	ts, _, dir := newServer(t)
+	if code, _ := get(t, ts.URL+"/download"); code != http.StatusNotFound {
+		t.Fatalf("status = %d", code)
+	}
+	os.WriteFile(filepath.Join(dir, "current.zip"), []byte("PK\x03\x04zip"), 0o644)
+	if code, body := get(t, ts.URL+"/download"); code != 200 || body != "PK\x03\x04zip" {
+		t.Fatalf("got %d %q", code, body)
+	}
+}

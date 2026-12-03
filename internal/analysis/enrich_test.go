@@ -1,0 +1,231 @@
+package analysis
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/anubhavg-icpl/cherry/internal/session"
+)
+
+var (
+	once sync.Once
+	enr  *Enricher
+	eerr error
+)
+
+func enricher(t *testing.T) *Enricher {
+	t.Helper()
+	once.Do(func() {
+		enr, eerr = NewEnricher("../../db/GeoLite2-Country.mmdb", "../../db/countries.json", "../../db/msft-public-ips.csv")
+	})
+	if eerr != nil {
+		t.Fatal(eerr)
+	}
+	return enr
+}
+
+func ev(ts int64, typ, data string) session.Event {
+	return session.Event{TS: ts, Type: typ, Data: json.RawMessage(data)}
+}
+
+func netEv(ts int64, remote string, host string) session.Event {
+	return ev(ts, "net", `{"RemoteAddress":`+remote+`,"RemotePort":443,"HostName":`+host+`,"OwningProcessName":"x.exe"}`)
+}
+
+func TestProctreePIDReadFromPidField(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		ev(500, "proctree", `[]`), // empty baseline so the node below is not hidden
+		ev(1000, "proctree", `[{"name":"a.exe","pid":4242,"cmdline":"a","childs":[]}]`),
+	}, 0)
+	if len(v.Tree) != 1 || v.Tree[0].PID != "4242" {
+		t.Fatalf("tree=%+v", v.Tree)
+	}
+}
+
+func TestBaselineProcessesHidden(t *testing.T) {
+	first := `[{"name":"sys","pid":4,"childs":[{"name":"svc","pid":5,"childs":[]}]},{"name":"idle","pid":9,"childs":[]}]`
+	later := `[{"name":"sys","pid":4,"childs":[{"name":"svc","pid":5,"childs":[{"name":"mal","pid":77,"childs":[]}]}]},{"name":"idle","pid":9,"childs":[]}]`
+	v := enricher(t).Build([]session.Event{ev(1000, "proctree", first), ev(5000, "proctree", later)}, 0)
+	var names []string
+	for _, n := range v.Tree {
+		names = append(names, n.Name)
+	}
+	// idle (baseline leaf) hidden; sys/svc kept because they have children.
+	if strings.Join(names, ",") != "sys,svc,mal" || v.Tree[2].Depth != 2 {
+		t.Fatalf("tree=%+v", v.Tree)
+	}
+}
+
+func TestUnknownCountryIsNA(t *testing.T) {
+	v := enricher(t).Build([]session.Event{netEv(1000, `"10.1.2.3"`, `null`)}, 0)
+	if len(v.Net) != 1 {
+		t.Fatalf("net=%+v", v.Net)
+	}
+	if got := v.Net[0].Fields[1]; got.Value != "N/A" {
+		t.Fatalf("country=%q (must be N/A, no flag)", got.Value)
+	}
+}
+
+func TestKnownCountryHasFlag(t *testing.T) {
+	v := enricher(t).Build([]session.Event{netEv(1000, `"8.8.8.8"`, `null`)}, 0)
+	if len(v.Net) != 1 || !strings.Contains(v.Net[0].Fields[1].Value, "United States") {
+		t.Fatalf("net=%+v", v.Net)
+	}
+}
+
+func TestIPv6RemoteAddressDoesNotAbortBuild(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		netEv(1000, `"2606:4700:4700::1111"`, `null`),
+		netEv(2000, `"fe80::1%12"`, `null`),
+		netEv(3000, `null`, `null`),
+		netEv(4000, `"not-an-ip"`, `null`),
+		netEv(5000, `"10.9.9.9"`, `null`),
+	}, 0)
+	// ipv6 shown, zoned link-local shown, null/garbage skipped, final v4 reached.
+	if len(v.Net) != 3 {
+		t.Fatalf("want 3 cards, got %d: %+v", len(v.Net), v.Net)
+	}
+}
+
+func TestMicrosoftCIDRExcluded(t *testing.T) {
+	// 1.186.0.0/16 is the first row of msft-public-ips.csv; the CSV also
+	// contains IPv6 rows, which crashed the Python's mixed-family check.
+	v := enricher(t).Build([]session.Event{
+		netEv(1000, `"1.186.0.5"`, `null`),
+		netEv(2000, `"192.168.1.1"`, `null`),
+		netEv(3000, `"127.0.0.1"`, `null`),
+		netEv(4000, `"0.0.0.0"`, `null`),
+		netEv(5000, `"10.9.9.9"`, `"update.windowsupdate.com"`),
+		netEv(6000, `"10.9.9.8"`, `"evil.example"`),
+	}, 0)
+	if len(v.Net) != 1 || v.Net[0].Fields[0].Value != "evil.example" {
+		t.Fatalf("net=%+v", v.Net)
+	}
+}
+
+func TestHTTPFilteringNeverResolvesDNS(t *testing.T) {
+	// A non-IP, non-excluded hostname must be shown without any lookup
+	// (".invalid" can never resolve, so a lookup-based filter would mis-handle it).
+	v := enricher(t).Build([]session.Event{
+		ev(1000, "httpdump", `{"Url":"http://c2.example.invalid/x","Method":"POST","Body":"abc","Headers":{"A":"b"}}`),
+		ev(2000, "httpdump", `{"Url":"http://1.186.0.9:8080/","Method":"GET","Body":null}`),
+		ev(3000, "httpdump", `{"Url":"https://login.microsoft.com/","Method":"GET","Body":""}`),
+		ev(4000, "httpdump", `{"Url":"","Method":"GET"}`),
+	}, 0)
+	if len(v.HTTP) != 2 || !strings.Contains(v.HTTP[1].Summary, "c2.example.invalid") {
+		t.Fatalf("http=%+v", v.HTTP)
+	}
+	if !hasDetail(v.HTTP[1].Detail, KV{Key: "A", Value: "b", Group: "Headers"}) {
+		t.Fatalf("headers missing: %+v", v.HTTP[1].Detail)
+	}
+}
+
+func TestHTTPSummaryOnlyUrlMethodBody500(t *testing.T) {
+	body := strings.Repeat("é", 600)
+	v := enricher(t).Build([]session.Event{ev(1000, "httpdump", `{"Url":"http://a.test/","Method":"POST","Body":"`+body+`","Headers":{"Cookie":"s"}}`)}, 0)
+	s := v.HTTP[0].Summary
+	if strings.Contains(s, "Cookie") || strings.Count(s, "é") != 500 {
+		t.Fatalf("summary=%q", s)
+	}
+}
+
+func TestSingleObjectAndArrayPayloadsBothParse(t *testing.T) {
+	one := `{"ProcessName":"a.exe","Id":1}`
+	arr := `[{"ProcessName":"a.exe","Id":1},{"ProcessName":"b.exe","Id":2}]`
+	for typ, c := range map[string]string{"proc": one, "reg": `{"Name":"k","Value":"v"}`, "net": `{"RemoteAddress":"10.0.0.1"}`, "httpdump": `{"Url":"http://a.test"}`} {
+		v := enricher(t).Build([]session.Event{ev(1, typ, c)}, 0)
+		if len(v.Proc)+len(v.Reg)+len(v.Net)+len(v.HTTP) != 1 {
+			t.Errorf("%s single object: %+v", typ, v)
+		}
+	}
+	v := enricher(t).Build([]session.Event{ev(1, "proc", arr)}, 0)
+	if len(v.Proc) != 2 || v.Proc[0].Fields[0].Value != "b.exe" { // newest first
+		t.Fatalf("proc=%+v", v.Proc)
+	}
+	v = enricher(t).Build([]session.Event{ev(1, "proctree", `[]`), ev(2, "proctree", `{"name":"solo","pid":3}`)}, 0)
+	if len(v.Tree) != 1 || v.Tree[0].Name != "solo" {
+		t.Fatalf("tree=%+v", v.Tree)
+	}
+}
+
+func TestUntilCutoffHidesLaterEvents(t *testing.T) {
+	evs := []session.Event{
+		ev(1000, "proc", `{"ProcessName":"early.exe"}`),
+		ev(9000, "proc", `{"ProcessName":"late.exe"}`),
+	}
+	v := enricher(t).Build(evs, 5000)
+	if len(v.Proc) != 1 || v.Proc[0].At != 0 {
+		t.Fatalf("proc=%+v", v.Proc)
+	}
+	if v.Duration != 8 {
+		t.Fatalf("duration must cover the whole session, got %d", v.Duration)
+	}
+	if full := enricher(t).Build(evs, 0); len(full.Proc) != 2 || full.Proc[0].At != 8 {
+		t.Fatalf("full=%+v", full.Proc)
+	}
+}
+
+func TestNonStringRegistryValue(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		ev(1, "reg", `{"PSPath":"p","Name":"n1","Value":1234567890123}`),
+		ev(2, "reg", `{"PSPath":"p","Name":"n2","Value":[1,2,3,4,5,6]}`),
+		ev(3, "reg", `{"PSPath":"p","Name":"n3","Value":null}`),
+		ev(4, "httpdump", `{"Url":"http://a.test","Body":12345}`),
+	}, 0)
+	if len(v.Reg) != 3 || len(v.HTTP) != 1 {
+		t.Fatalf("v=%+v", v)
+	}
+	if v.Reg[2].Fields[1].Value != "1234567890123" || v.Reg[1].Fields[1].Value != "[1,2,3,4,5,6]" {
+		t.Fatalf("reg=%+v", v.Reg)
+	}
+}
+
+func TestSummaryKeepsGuestKeyOrder(t *testing.T) {
+	v := enricher(t).Build([]session.Event{ev(1, "proc", `{"ProcessName":"a","Id":5,"CommandLine":null}`)}, 0)
+	if v.Proc[0].Summary != "ProcessName: a\nId: 5\nCommandLine: \n" {
+		t.Fatalf("summary=%q", v.Proc[0].Summary)
+	}
+}
+
+func TestEmptyAndMalformedEventsDoNotPanic(t *testing.T) {
+	e := enricher(t)
+	e.Build(nil, 0)
+	e.Build([]session.Event{ev(1, "proc", `null`), ev(2, "proc", `"str"`), ev(3, "net", `[1,{"RemoteAddress":"10.0.0.1"}]`), ev(4, "proctree", `[{"childs":5}]`), ev(5, "reg", ``)}, 0)
+}
+
+func hasDetail(d []KV, want KV) bool {
+	for _, kv := range d {
+		if kv == want {
+			return true
+		}
+	}
+	return false
+}
+
+// The Details dialog showed literal "**Name:**" because Detail was Markdown
+// rendered as text. Detail is now labelled rows; no Markdown may leak through.
+func TestDetailIsLabelledRowsWithoutMarkdown(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		ev(1000, "proc", `[{"ProcessName":"evil.exe","Id":4242,"Path":"C:\\t\\evil.exe","ParentProcessName":"explorer.exe","ParentProcessId":100,"CommandLine":"evil.exe -x"}]`),
+		ev(2000, "reg", `[{"PSPath":"HKCU\\Run","Name":"evil","Value":"C:\\t\\evil.exe"}]`),
+		ev(3000, "httpdump", `{"Url":"http://c2.test/","Method":"POST","Body":"x","Headers":{"User-Agent":"m"}}`),
+	}, 0)
+	if len(v.Proc) != 1 || len(v.Reg) != 1 || len(v.HTTP) != 1 {
+		t.Fatalf("v=%+v", v)
+	}
+	for _, c := range [][]KV{v.Proc[0].Detail, v.Reg[0].Detail, v.HTTP[0].Detail} {
+		for _, kv := range c {
+			if strings.Contains(kv.Key+kv.Value, "**") {
+				t.Fatalf("markdown in detail: %+v", kv)
+			}
+		}
+	}
+	if !hasDetail(v.Proc[0].Detail, KV{Key: "PID", Value: "4242"}) || !hasDetail(v.Proc[0].Detail, KV{Key: "Command line", Value: "evil.exe -x"}) {
+		t.Fatalf("proc detail=%+v", v.Proc[0].Detail)
+	}
+	if !hasDetail(v.HTTP[0].Detail, KV{Key: "User-Agent", Value: "m", Group: "Headers"}) {
+		t.Fatalf("http detail=%+v", v.HTTP[0].Detail)
+	}
+}

@@ -1,0 +1,258 @@
+package agent
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// === fakes ===
+
+type fakeSrc struct {
+	mu    sync.Mutex
+	procs []Proc
+	conns []Conn
+	regs  []RegValue
+}
+
+func (f *fakeSrc) set(fn func(*fakeSrc)) { f.mu.Lock(); fn(f); f.mu.Unlock() }
+func (f *fakeSrc) Processes() ([]Proc, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Proc(nil), f.procs...), nil
+}
+func (f *fakeSrc) Conns() ([]Conn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Conn(nil), f.conns...), nil
+}
+func (f *fakeSrc) Values() ([]RegValue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]RegValue(nil), f.regs...), nil
+}
+
+// fakeHost is the guestapi side: a switchable /currentsession plus recorders.
+type fakeHost struct {
+	srv       *httptest.Server
+	session   atomic.Value // string
+	downloads atomic.Int32
+	mu        sync.Mutex
+	posts     map[string][][]byte
+	zip       []byte
+}
+
+func newHost(t *testing.T, zipBytes []byte) *fakeHost {
+	h := &fakeHost{posts: map[string][][]byte{}, zip: zipBytes}
+	h.session.Store("no")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /currentsession", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(h.session.Load().(string))) })
+	mux.HandleFunc("GET /download", func(w http.ResponseWriter, _ *http.Request) { h.downloads.Add(1); w.Write(h.zip) })
+	mux.HandleFunc("POST /api/post/{typ}", func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		h.mu.Lock()
+		h.posts[r.PathValue("typ")] = append(h.posts[r.PathValue("typ")], b.Bytes())
+		h.mu.Unlock()
+		w.Write([]byte("Data received"))
+	})
+	h.srv = httptest.NewServer(mux)
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+func (h *fakeHost) count(typ string) int { h.mu.Lock(); defer h.mu.Unlock(); return len(h.posts[typ]) }
+func (h *fakeHost) total() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, p := range h.posts {
+		n += len(p)
+	}
+	return n
+}
+func (h *fakeHost) first(typ string) []byte {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.posts[typ][0]
+}
+
+func makeZip(t *testing.T, files map[string]string) []byte {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(body))
+	}
+	zw.Close()
+	return b.Bytes()
+}
+
+func startAgent(t *testing.T, h *fakeHost, src *fakeSrc, dest string) (stop func()) {
+	a, err := New(Config{
+		BaseURL: h.srv.URL, Dest: dest, Sources: Sources{src, src, src},
+		PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond,
+		TreeEvery: 5 * time.Millisecond, SniffEvery: 5 * time.Millisecond, Logf: t.Logf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	return func() { cancel(); <-done }
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// === session loop ===
+
+func TestSessionLoopStartsCollectorsOnlyWhenNotNo(t *testing.T) {
+	h := newHost(t, makeZip(t, map[string]string{"sample.txt": "x"}))
+	src := &fakeSrc{procs: []Proc{{PID: 10, PPID: 1, Name: "explorer.exe"}}}
+	dest := filepath.Join(t.TempDir(), "Desktop", "temp")
+	stop := startAgent(t, h, src, dest)
+	defer stop()
+
+	time.Sleep(100 * time.Millisecond) // many idle polls
+	if h.downloads.Load() != 0 || h.total() != 0 {
+		t.Fatalf("session is \"no\": downloaded=%d posts=%d", h.downloads.Load(), h.total())
+	}
+	h.session.Store("3f2c0c3e-aaaa")
+	waitFor(t, "proctree post", func() bool { return h.count("proctree") > 0 })
+	if h.downloads.Load() != 1 {
+		t.Fatalf("sample downloaded %d times, want 1", h.downloads.Load())
+	}
+	if _, err := os.Stat(filepath.Join(dest, "sample.txt")); err != nil {
+		t.Fatalf("sample not extracted to the Desktop\\temp folder: %v", err)
+	}
+	if _, err := os.Stat(dest + ".zip"); err == nil {
+		t.Fatal("temp zip left behind")
+	}
+}
+
+func TestSessionEndStopsCollectors(t *testing.T) {
+	h := newHost(t, makeZip(t, map[string]string{"a": "b"}))
+	src := &fakeSrc{procs: []Proc{{PID: 10, PPID: 1, Name: "explorer.exe"}}}
+	stop := startAgent(t, h, src, filepath.Join(t.TempDir(), "temp"))
+	defer stop()
+
+	h.session.Store("id1")
+	waitFor(t, "posts while active", func() bool { return h.count("proctree") >= 2 })
+	h.session.Store("no")
+	time.Sleep(100 * time.Millisecond) // let in-flight ticks drain
+	before := h.total()
+	time.Sleep(150 * time.Millisecond)
+	if after := h.total(); after != before {
+		t.Fatalf("collectors kept posting after session end: %d -> %d", before, after)
+	}
+}
+
+func TestFailedDownloadStillStartsCollectors(t *testing.T) {
+	h := newHost(t, []byte("not a zip"))
+	src := &fakeSrc{procs: []Proc{{PID: 10, PPID: 1, Name: "explorer.exe"}}}
+	stop := startAgent(t, h, src, filepath.Join(t.TempDir(), "temp"))
+	defer stop()
+	h.session.Store("id1")
+	waitFor(t, "proctree despite bad zip", func() bool { return h.count("proctree") > 0 })
+}
+
+// === zip ===
+
+func TestZipSlipEntryRejected(t *testing.T) {
+	for _, name := range []string{"../evil.txt", `..\evil.txt`, "a/../../evil.txt", "/abs/evil.txt"} {
+		root := t.TempDir()
+		dest := filepath.Join(root, "dest")
+		zp := filepath.Join(root, "s.zip")
+		os.WriteFile(zp, makeZip(t, map[string]string{name: "pwn"}), 0o644)
+		if err := extractZip(zp, dest); err == nil {
+			t.Errorf("entry %q was accepted", name)
+		}
+		if _, err := os.Stat(filepath.Join(root, "evil.txt")); err == nil {
+			t.Errorf("entry %q escaped dest", name)
+		}
+	}
+}
+
+func TestZipNestedEntriesExtractAndOverwrite(t *testing.T) {
+	root := t.TempDir()
+	zp := filepath.Join(root, "s.zip")
+	os.WriteFile(zp, makeZip(t, map[string]string{"dir/inner.exe": "new"}), 0o644)
+	dest := filepath.Join(root, "temp")
+	os.MkdirAll(filepath.Join(dest, "dir"), 0o755)
+	os.WriteFile(filepath.Join(dest, "dir", "inner.exe"), []byte("old-longer-content"), 0o644)
+	if err := extractZip(zp, dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dest, "dir", "inner.exe")); string(b) != "new" {
+		t.Fatalf("got %q, want overwrite with truncation", b)
+	}
+}
+
+// === wire contract ===
+
+func TestPostedPayloadFieldNamesMatchHostAnalysis(t *testing.T) {
+	h := newHost(t, makeZip(t, map[string]string{"a": "b"}))
+	a := netip.MustParseAddr
+	src := &fakeSrc{
+		procs: []Proc{{PID: 10, PPID: 1, Name: "explorer.exe", Cmdline: "explorer"}, {PID: 11, PPID: 10, Name: "cmd.exe"}},
+		regs:  []RegValue{{`HKEY_LOCAL_MACHINE\x`, "Old", "o"}},
+		conns: []Conn{{a("10.0.0.2"), a("1.1.1.1"), 1, 443, "Established", 11}},
+	}
+	stop := startAgent(t, h, src, filepath.Join(t.TempDir(), "temp"))
+	defer stop()
+	h.session.Store("id1")
+	waitFor(t, "baseline ticks", func() bool { return h.count("proctree") >= 2 })
+	time.Sleep(30 * time.Millisecond) // baselines for proc/reg/net are primed now
+	src.set(func(f *fakeSrc) {
+		f.procs = append(f.procs, Proc{PID: 12, PPID: 11, Name: "evil.exe", Path: `C:\evil.exe`, Cmdline: "evil"})
+		f.regs = append(f.regs, RegValue{`HKEY_LOCAL_MACHINE\x`, "New", "n"})
+		f.conns = append(f.conns, Conn{a("10.0.0.2"), a("2.2.2.2"), 2, 80, "Established", 12})
+	})
+	waitFor(t, "proc+reg+net posts", func() bool { return h.count("proc") > 0 && h.count("reg") > 0 && h.count("net") > 0 })
+
+	// Field names are exactly the ones internal/analysis/enrich.go reads
+	// (flatten, procCard, regCard, netCard).
+	want := map[string][]string{
+		"proc":     {"ProcessName", "Id", "Path", "ParentProcessName", "ParentProcessId", "CommandLine"},
+		"reg":      {"PSPath", "Name", "Value"},
+		"net":      {"LocalAddress", "LocalPort", "RemoteAddress", "RemotePort", "State", "Protocol", "OwningProcess", "OwningProcessName"},
+		"proctree": {"name", "pid", "cmdline", "childs"},
+	}
+	for typ, keys := range want {
+		var arr []map[string]any // the host accepts one object or an array; we always send an array
+		if err := json.Unmarshal(h.first(typ), &arr); err != nil || len(arr) == 0 {
+			t.Fatalf("%s: payload not a JSON array of objects: %v %s", typ, err, h.first(typ))
+		}
+		for _, k := range keys {
+			if _, ok := arr[0][k]; !ok {
+				t.Errorf("%s payload lacks field %q: %s", typ, k, h.first(typ))
+			}
+		}
+	}
+	if !strings.Contains(string(h.first("proc")), `"ProcessName":"evil"`) {
+		t.Errorf("ProcessName must be the Get-Process style name without .exe: %s", h.first("proc"))
+	}
+}

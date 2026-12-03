@@ -1,0 +1,93 @@
+//go:build windows
+
+// sys_windows.go: live process and TCP observers. Processes use Toolhelp32 +
+// NtQueryInformationProcess through x/sys/windows (no WMI: polling WMI every
+// 2 s is itself visible noise in the process feed); TCP uses gopsutil.
+//
+// Failures on individual processes (protected, exited mid-scan) yield empty
+// Path/Cmdline, never an error: a partial table beats no table.
+package agent
+
+import (
+	"unsafe"
+
+	gnet "github.com/shirou/gopsutil/v4/net"
+	"golang.org/x/sys/windows"
+)
+
+// Compile-time guard: NtQueryInformationProcess class 60 is ProcessCommandLineInformation
+// (Win 8.1+). x/sys exposes it only as an iota-enum member; if that enum ever
+// shifts this stops the build instead of querying the wrong class.
+const _ = uint(windows.ProcessCommandLineInformation-60) + uint(60-windows.ProcessCommandLineInformation)
+
+type winSources struct{}
+
+// SystemSources returns the live observers for this OS.
+func SystemSources() Sources { return Sources{winSources{}, winSources{}, regSource{}} }
+
+// === processes ===
+
+func (winSources) Processes() ([]Proc, error) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(snap)
+	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	var out []Proc
+	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		p := Proc{PID: e.ProcessID, PPID: e.ParentProcessID, Name: windows.UTF16ToString(e.ExeFile[:])}
+		if p.PID > 4 { // 0 = Idle, 4 = System: not openable
+			p.Path, p.Cmdline = pathAndCmdline(p.PID)
+		}
+		out = append(out, p)
+	}
+	if err != windows.ERROR_NO_MORE_FILES {
+		return out, err
+	}
+	return out, nil
+}
+
+func pathAndCmdline(pid uint32) (path, cmd string) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return "", ""
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n := uint32(len(buf))
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) == nil {
+		path = windows.UTF16ToString(buf[:n])
+	}
+	return path, cmdLine(h)
+}
+
+// cmdLine: first call sizes the buffer (it fails by design with a length
+// status), second fills a UNICODE_STRING whose text lives in the same buffer.
+func cmdLine(h windows.Handle) string {
+	var need uint32
+	windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, nil, 0, &need)
+	if need < uint32(unsafe.Sizeof(windows.NTUnicodeString{})) || need > 1<<20 {
+		return ""
+	}
+	buf := make([]byte, need)
+	if windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), need, &need) != nil {
+		return ""
+	}
+	return (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0])).String()
+}
+
+// === TCP table ===
+
+// TCP connections come from gopsutil, which wraps iphlpapi's
+// GetExtendedTcpTable (v4 + v6, owner PID) and is maintained against real
+// Windows releases; hand-decoding MIB_TCP*TABLE_OWNER_PID rows was the most
+// fragile code in the agent.
+
+func (winSources) Conns() ([]Conn, error) {
+	cs, err := gnet.Connections("tcp") // "tcp" = tcp4 + tcp6
+	if err != nil {
+		return nil, err
+	}
+	return fromGopsutil(cs), nil
+}

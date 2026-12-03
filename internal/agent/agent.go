@@ -1,0 +1,241 @@
+// Package agent is the Cherry guest agent's portable core: the session loop
+// and the collectors. It replaces the PowerShell guest script.
+//
+// WIRE CONTRACT with internal/guestapi (change both together): poll
+// GET /currentsession (body = session id or exactly "no"), fetch GET /download
+// (sample zip), POST JSON to /api/post/<proctree|proc|reg|net>.
+//
+// Behaviour kept from the script on purpose: samples are only extracted, never
+// executed (the analyst launches them); a failed download or unzip does not
+// stop monitoring; any non-200 or error from /currentsession ends the session;
+// POST errors are logged, never fatal (the host may be restarting).
+//
+// OS access goes through Sources (sources.go); the Windows service wrapper and
+// installer are in service_windows.go.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ServiceName is the Windows service (SCM) name the installer registers.
+const ServiceName = "CherryAgent"
+
+// Config is everything Run needs. Zero intervals take the script's values.
+type Config struct {
+	BaseURL string // http://<host>:8000
+	Dest    string // sample extraction folder (script: %USERPROFILE%\Desktop\temp)
+	Sources Sources
+	Logf    func(string, ...any)
+
+	PollIdle, PollActive, TreeEvery, SniffEvery time.Duration
+}
+
+type Agent struct {
+	cfg    Config
+	hostIP string
+	hc     *http.Client
+}
+
+func New(cfg Config) (*Agent, error) {
+	u, err := url.Parse(cfg.BaseURL)
+	if err != nil || u.Hostname() == "" {
+		return nil, fmt.Errorf("agent: bad base URL %q", cfg.BaseURL)
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d == 0 {
+			*d = v
+		}
+	}
+	def(&cfg.PollIdle, 4*time.Second)
+	def(&cfg.PollActive, 5*time.Second)
+	def(&cfg.TreeEvery, 5*time.Second)
+	def(&cfg.SniffEvery, 2*time.Second)
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	// 5 s is the script's POST timeout: a hung host must not stall a collector tick.
+	return &Agent{cfg: cfg, hostIP: u.Hostname(), hc: &http.Client{Timeout: 5 * time.Second}}, nil
+}
+
+// Run polls for sessions until ctx ends.
+func (a *Agent) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		if a.sessionActive(ctx) {
+			a.runSession(ctx)
+		}
+		sleep(ctx, a.cfg.PollIdle)
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// sessionActive: true iff the host answers 200 with an id other than "no".
+func (a *Agent) sessionActive(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.BaseURL+"/currentsession", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := a.hc.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	id := strings.TrimSpace(string(body))
+	return resp.StatusCode == http.StatusOK && id != "" && id != "no"
+}
+
+func (a *Agent) runSession(ctx context.Context) {
+	if err := a.fetchSample(ctx); err != nil {
+		a.cfg.Logf("sample: %v", err) // keep monitoring: the script did too
+	}
+	cctx, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	a.startCollectors(cctx, &wg)
+	for {
+		sleep(ctx, a.cfg.PollActive)
+		if ctx.Err() != nil || !a.sessionActive(ctx) {
+			break
+		}
+	}
+	stop()
+	wg.Wait()
+}
+
+// fetchSample downloads /download next to Dest, unzips into Dest and removes the zip.
+func (a *Agent) fetchSample(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(a.cfg.Dest), 0o755); err != nil {
+		return err
+	}
+	tmp := a.cfg.Dest + ".zip"
+	defer os.Remove(tmp)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.BaseURL+"/download", nil)
+	if err != nil {
+		return err
+	}
+	// No overall timeout (samples can be large): the shared client's 5 s would cut it.
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download: %s", resp.Status)
+	}
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, resp.Body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return extractZip(tmp, a.cfg.Dest)
+}
+
+// === collectors ===
+
+func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
+	s := a.cfg.Sources
+	var pd procDiff
+	var rd regDiff
+	nd := netDiff{hostIP: a.hostIP}
+	go1 := func(every time.Duration, tick func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				tick()
+				sleep(ctx, every)
+			}
+		}()
+	}
+	go1(a.cfg.TreeEvery, func() {
+		procs, err := s.Procs.Processes()
+		if err != nil {
+			a.cfg.Logf("proctree: %v", err)
+			return
+		}
+		// An empty tree is not posted: the host takes the FIRST proctree as the
+		// baseline, so a snapshot taken before explorer starts would blank it.
+		if tree := buildTree(procs); len(tree) > 0 {
+			a.post(ctx, "proctree", tree)
+		}
+	})
+	go1(a.cfg.SniffEvery, func() {
+		procs, err := s.Procs.Processes()
+		if err != nil {
+			a.cfg.Logf("proc: %v", err)
+			return
+		}
+		if ev := pd.New(procs); len(ev) > 0 {
+			a.post(ctx, "proc", ev)
+		}
+	})
+	go1(a.cfg.SniffEvery, func() {
+		vals, err := s.Reg.Values()
+		if err != nil {
+			a.cfg.Logf("reg: %v", err)
+			return
+		}
+		if ev := rd.New(vals); len(ev) > 0 {
+			a.post(ctx, "reg", ev)
+		}
+	})
+	go1(a.cfg.SniffEvery, func() {
+		conns, err := s.Net.Conns()
+		if err != nil {
+			a.cfg.Logf("net: %v", err)
+			return
+		}
+		procs, _ := s.Procs.Processes() // names only; unknown owners degrade to "Unknown"
+		if ev := nd.New(conns, procs); len(ev) > 0 {
+			a.post(ctx, "net", ev)
+		}
+	})
+}
+
+func (a *Agent) post(ctx context.Context, typ string, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		a.cfg.Logf("post %s: %v", typ, err)
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.BaseURL+"/api/post/"+typ, bytes.NewReader(body))
+	if err != nil {
+		a.cfg.Logf("post %s: %v", typ, err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.hc.Do(req)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.cfg.Logf("post %s: %v", typ, err)
+		}
+		return
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+}

@@ -1,0 +1,170 @@
+// Command cherry is the Cherry host: one process that runs
+//
+//	:8000            guest API (internal/guestapi), reachable by the VM over cherry0
+//	:8080            transparent MITM proxy (internal/capture), fed by the `cherry firewall` redirect
+//	127.0.0.1:5006   analyst web UI (internal/web), loopback only
+//
+// and wires them to libvirt (internal/vm), the session log (internal/session),
+// enrichment (internal/analysis) and the local LLM (internal/ai).
+//
+// Run it from the repo root (or pass -root): db/, disks/, config/ and bin/
+// are data that ships with the checkout.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/pkg/browser"
+
+	"github.com/anubhavg-icpl/cherry/internal/ai"
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/capture"
+	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/firewall"
+	"github.com/anubhavg-icpl/cherry/internal/guestapi"
+	"github.com/anubhavg-icpl/cherry/internal/session"
+	"github.com/anubhavg-icpl/cherry/internal/vm"
+	"github.com/anubhavg-icpl/cherry/internal/web"
+)
+
+func main() {
+	// `cherry firewall ...` (run with sudo) programs the nftables isolation for
+	// the guest bridge; everything else starts the host.
+	if len(os.Args) > 1 && os.Args[1] == "firewall" {
+		if err := firewall.Run(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	root := flag.String("root", ".", "repo root holding db/, disks/, config/ and bin/")
+	flag.Parse()
+	if err := run(*root); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(root string) error {
+	cfg, err := config.Load(root)
+	if err != nil {
+		return err
+	}
+	warnings, err := checkRequirements(cfg, exec.LookPath)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		log.Print("warning: ", w)
+	}
+	// Ctrl+C / SIGTERM cancel ctx and every server drains; the Python handler
+	// had the wrong signature and hung joining a blocked server thread.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store := session.NewStore(cfg.SessionsDir())
+	ca, err := capture.LoadOrCreateCA(cfg.CADir())
+	if err != nil {
+		return fmt.Errorf("MITM CA: %w", err)
+	}
+	machines, err := vm.Connect(cfg)
+	if err != nil {
+		return fmt.Errorf("libvirt (%s): %w", config.LibvirtURI, err)
+	}
+	defer machines.Close()
+	enricher, err := analysis.NewEnricher(cfg.GeoDB(), cfg.Countries(), cfg.MsftCSV())
+	if err != nil {
+		return err
+	}
+	defer enricher.Close()
+
+	guest := &guestapi.Server{
+		Store: store, AgentExe: cfg.AgentExe(), SampleZip: cfg.CurrentZip(),
+		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, Logf: log.Printf,
+	}
+	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
+		// Only record while a session runs: installs and idle guests also
+		// browse (Windows Update), and that noise belongs to no session.
+		if _, active := store.Current(); !active {
+			return nil
+		}
+		_, err := store.Append(typ, data)
+		return err
+	})
+	ui := web.New(web.Deps{
+		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
+		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
+	})
+	defer ui.Close()
+
+	guestSrv := &http.Server{Addr: ":" + strconv.Itoa(config.GuestPort), Handler: guest.Handler(),
+		ReadHeaderTimeout: 10 * time.Second}
+	uiSrv := &http.Server{Addr: cfg.UIAddr, Handler: ui, ReadHeaderTimeout: 10 * time.Second}
+	proxyLn, err := net.Listen("tcp", ":"+strconv.Itoa(config.ProxyPort))
+	if err != nil {
+		return fmt.Errorf("proxy listen: %w", err)
+	}
+
+	errc := make(chan error, 3)
+	go func() { errc <- serve("guest api", guestSrv) }()
+	go func() { errc <- serve("ui", uiSrv) }()
+	go func() { errc <- proxy.Serve(ctx, proxyLn) }()
+
+	url := "http://" + cfg.UIAddr
+	log.Printf("Cherry UI on %s, guest API on :%d, MITM proxy on :%d", url, config.GuestPort, config.ProxyPort)
+	if cfg.OpenUI {
+		_ = browser.OpenURL(url)
+	}
+
+	select {
+	case <-ctx.Done():
+		log.Print("shutting down")
+	case err = <-errc:
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stop()
+	_ = uiSrv.Shutdown(shutCtx)
+	_ = guestSrv.Shutdown(shutCtx)
+	return err
+}
+
+func serve(name string, s *http.Server) error {
+	if err := s.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+// checkRequirements fails fast on what Cherry cannot run without, before
+// anything binds a port, and returns warnings for what only degrades it.
+// qemu-img ships with qemu (already needed to run VMs); vncviewer is only the
+// optional live display (screenshots come from libvirt); the agent is only
+// needed when installing a guest.
+func checkRequirements(cfg config.Config, lookPath func(string) (string, error)) (warnings []string, err error) {
+	if _, err := lookPath("qemu-img"); err != nil {
+		return nil, fmt.Errorf("missing required command \"qemu-img\" on PATH (install qemu)")
+	}
+	if _, err := lookPath("vncviewer"); err != nil {
+		warnings = append(warnings, "vncviewer not on PATH: no live VM window (screenshots still work)")
+	}
+	if _, err := os.Stat(cfg.AgentExe()); err != nil {
+		warnings = append(warnings, "guest agent not built ("+cfg.AgentExe()+"): run `just build` before installing a guest")
+	}
+	for _, f := range []string{cfg.GeoDB(), cfg.Countries(), cfg.MsftCSV()} {
+		if _, err := os.Stat(f); err != nil {
+			return nil, fmt.Errorf("missing required file: %w", err)
+		}
+	}
+	return warnings, nil
+}

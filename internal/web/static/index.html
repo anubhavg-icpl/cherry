@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<!--
+  Cherry analyst UI. ONE FILE, no framework, no network assets: it is embedded
+  in the binary and must work offline on an air-gapped analysis host (so system
+  fonts only, no CDN). Do not split it into modules.
+
+  SECURITY: every value from the API is attacker-controlled malware output.
+  Render it ONLY via textContent / createTextNode; never innerHTML. The
+  browser e2e (internal/e2e/browser_test.go) fails if guest markup executes.
+
+  Contract with tests: element ids (#os #sample #b-run #b-stop #out #replay
+  #slider #row-net|proc|reg|http #tree #modal #modal-body #modal-close #shot
+  #shotimg), .card, .card .btns button order (Details, Ask AI) and
+  [data-tab=run|activity|tree] are driven by browser_test.go.
+  The run upload's field order matters: "os" must precede "sample" (the server streams).
+
+  Sections: STYLE (tokens, layout, components) / MARKUP / SCRIPT (api, tabs,
+  dialog, actions, state, replay, rendering).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cherry</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<style>
+/* === TOKENS ===
+   Cool lab-paper ground, Cherry red for the primary action, one colour per
+   activity kind (always paired with its name, never colour alone). Contrast
+   of every text colour on its ground is >= 4.5:1 in both themes. */
+:root {
+  --bg:#f2f4f3; --panel:#fff; --sunk:#e8ecea; --line:#d3dad7; --ink:#17201e; --mute:#55625f;
+  --cherry:#a3183a; --cherry-ink:#fff; --cherry-soft:#f7e3e8;
+  --k-proc:#a3183a; --k-reg:#8c5a0b; --k-net:#2b5f63; --k-http:#3f4fb8;
+  --ok:#1f6b43; --warn-bg:#fbf3e4; --warn-line:#e3c27e; --warn-ink:#5e3d05;
+  --focus:#2b5f63; --r:8px;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#121817; --panel:#1a2120; --sunk:#151b1a; --line:#2c3634; --ink:#e4eae8; --mute:#9aa8a4;
+  --cherry:#e2557a; --cherry-ink:#1a0a0f; --cherry-soft:#3a1a23;
+  --k-proc:#f07a96; --k-reg:#e0a84a; --k-net:#6fb7bc; --k-http:#9aa6f2;
+  --ok:#5fcf91; --warn-bg:#2a2214; --warn-line:#6b5426; --warn-ink:#f0d9a8; --focus:#6fb7bc;
+}}
+* { box-sizing:border-box; min-width:0; }
+html, body { margin:0; }
+body { font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); font-variant-numeric:tabular-nums; }
+:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.mono { font-family:var(--mono); font-size:.9em; }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+
+/* === TOP BAR: who/what is running, and the timeline === */
+.top { background:var(--panel); border-bottom:1px solid var(--line); padding:10px clamp(12px,3vw,28px); display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; }
+.brand { display:flex; align-items:center; gap:10px; font-weight:750; font-size:19px; letter-spacing:-.01em; }
+.brand svg { width:26px; height:26px; flex:none; }
+.status { display:flex; align-items:center; gap:8px; color:var(--mute); font-size:14px; margin-right:auto; }
+.status .dot { width:10px; height:10px; border-radius:50%; background:var(--line); flex:none; }
+.status[data-state=running] .dot { background:var(--ok); box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 22%,transparent); }
+.status[data-state=running] { color:var(--ink); }
+.status[data-state=replay] .dot { background:var(--k-http); }
+.timeline { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:14px; }
+.timeline label { color:var(--mute); }
+.timeline input[type=range] { width:min(280px,60vw); accent-color:var(--cherry); min-height:44px; }
+.timeline input[type=range]:disabled, .timeline input[type=range]:disabled + #tlabel { display:none; }
+#tlabel { min-width:7.5em; color:var(--mute); }
+
+/* === TABS === */
+.tabs { display:flex; gap:2px; padding:0 clamp(12px,3vw,28px); background:var(--panel); border-bottom:1px solid var(--line); overflow-x:auto; }
+.tabs button { border:0; background:none; color:var(--mute); font:inherit; font-weight:600; padding:12px 14px; min-height:44px; cursor:pointer; border-bottom:3px solid transparent; display:flex; gap:8px; align-items:center; white-space:nowrap; }
+.tabs button[aria-selected=true] { color:var(--ink); border-bottom-color:var(--cherry); }
+.tabs .count { font-size:12px; background:var(--sunk); color:var(--mute); border-radius:99px; padding:1px 8px; }
+main { padding:clamp(14px,3vw,28px); max-width:1500px; margin:0 auto; }
+[role=tabpanel][hidden] { display:none; }
+
+/* === RUN TAB === */
+.run { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:clamp(16px,3vw,32px); align-items:start; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:clamp(16px,2.4vw,24px); }
+.panel h2 { font-size:20px; margin:0 0 4px; letter-spacing:-.01em; }
+.panel > p.lede { color:var(--mute); margin:0 0 18px; }
+.field { display:flex; flex-direction:column; gap:6px; margin-bottom:14px; }
+.field > label, .field > .label { font-weight:600; font-size:14px; }
+.hint { color:var(--mute); font-size:13px; }
+.err { color:var(--cherry); font-size:13px; font-weight:600; }
+.err:empty { display:none; }
+input[type=text], select { font:inherit; font-size:16px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:9px 10px; min-height:44px; }
+.drop { border:1.5px dashed var(--line); border-radius:var(--r); padding:14px; background:var(--sunk); }
+.drop.has { border-style:solid; border-color:var(--cherry); background:var(--cherry-soft); }
+input[type=file] { font:inherit; font-size:14px; max-width:100%; color:var(--mute); }
+input[type=file]::file-selector-button { font:inherit; font-weight:600; border:1px solid var(--line); background:var(--panel); color:var(--ink); border-radius:6px; padding:8px 12px; margin-right:10px; min-height:40px; cursor:pointer; }
+.actions { display:flex; flex-wrap:wrap; gap:10px; margin:6px 0 16px; }
+.btn { font:inherit; font-weight:650; border-radius:6px; padding:10px 18px; min-height:44px; cursor:pointer; border:1px solid var(--line); background:var(--panel); color:var(--ink); }
+.btn:hover { background:var(--sunk); }
+.btn.primary { background:var(--cherry); border-color:var(--cherry); color:var(--cherry-ink); }
+.btn.primary:hover { filter:brightness(1.08); }
+.btn.stop { color:var(--cherry); border-color:color-mix(in srgb,var(--cherry) 55%,var(--line)); }
+.btn.small { padding:6px 12px; min-height:36px; font-size:13px; }
+.btn:disabled { opacity:.55; cursor:progress; }
+.log { position:relative; }
+.log .label { font-weight:600; font-size:14px; margin-bottom:6px; display:block; }
+pre.out { margin:0; background:var(--sunk); border:1px solid var(--line); border-radius:6px; padding:12px 14px; white-space:pre-wrap; overflow-wrap:anywhere; min-height:3.2em; font-family:var(--mono); font-size:13.5px; line-height:1.55; }
+pre.out:empty::before { content:"Results of Run, Stop and the setup steps appear here."; color:var(--mute); font-family:system-ui,sans-serif; }
+#copy-cmd { margin-top:8px; }
+.notice { margin-top:18px; background:var(--warn-bg); border:1px solid var(--warn-line); color:var(--warn-ink); border-radius:var(--r); padding:12px 14px; font-size:14px; }
+.notice b { display:block; margin-bottom:2px; }
+ol.steps { list-style:none; counter-reset:s; margin:0; padding:0; }
+ol.steps > li { counter-increment:s; position:relative; padding:0 0 20px 44px; }
+ol.steps > li::before { content:counter(s); position:absolute; left:0; top:0; width:30px; height:30px; border-radius:50%; border:1.5px solid var(--line); display:grid; place-items:center; font-weight:700; font-size:14px; color:var(--mute); background:var(--panel); }
+ol.steps > li:not(:last-child)::after { content:""; position:absolute; left:14.5px; top:34px; bottom:4px; width:1.5px; background:var(--line); }
+ol.steps h3 { font-size:16px; margin:3px 0 4px; }
+ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
+.pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+
+/* === ACTIVITY TAB: four lanes, newest first ===
+   Lanes stay columns (not one mixed feed) so an analyst can scan one kind of
+   behaviour; each lane scrolls on its own. */
+.act-head { display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start; justify-content:space-between; margin-bottom:16px; }
+.act-head p { margin:0; color:var(--mute); max-width:70ch; flex:1 1 320px; }
+/* The VM screen sits beside the hint, small, so replay never pushes the lanes below the fold. */
+#shot { display:none; margin:0; flex:0 1 340px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+#shot figcaption { padding:8px 12px; font-size:13px; color:var(--mute); border-bottom:1px solid var(--line); }
+#shot img { display:block; width:100%; aspect-ratio:16/10; object-fit:contain; background:var(--sunk); }
+.lanes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:start; }
+.lane { background:var(--sunk); border:1px solid var(--line); border-radius:var(--r); display:flex; flex-direction:column; max-height:calc(100vh - 220px); min-height:180px; }
+.lane > header { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); background:var(--panel); border-radius:var(--r) var(--r) 0 0; }
+.lane > header h2 { font-size:15px; margin:0; }
+.lane > header .sw { width:10px; height:10px; border-radius:2px; background:var(--k); flex:none; }
+.lane > header .n { margin-left:auto; font-size:13px; color:var(--mute); }
+.cards { display:flex; flex-direction:column; gap:8px; padding:10px; overflow-y:auto; }
+.empty { color:var(--mute); font-size:14px; padding:8px 4px; }
+.lane[data-k=proc] { --k:var(--k-proc); } .lane[data-k=reg] { --k:var(--k-reg); }
+.lane[data-k=net] { --k:var(--k-net); } .lane[data-k=http] { --k:var(--k-http); }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+.card .meta { display:flex; justify-content:space-between; gap:8px; font-size:13px; }
+.card .meta b { color:var(--k); font-weight:650; }
+.card .meta time { color:var(--mute); white-space:nowrap; }
+.card dl, .dlg dl { margin:0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:3px 12px; font-size:14px; }
+.card dt, .dlg dt { color:var(--mute); }
+.card dd, .dlg dd { margin:0; overflow-wrap:anywhere; }
+.card dd { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.card .btns { display:flex; gap:8px; flex-wrap:wrap; }
+
+/* === PROCESS TREE === */
+.tree { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:10px 0; max-width:1100px; }
+.tree .node { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; padding:7px 16px 7px calc(16px + var(--d,0) * 22px); border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent); }
+.tree .node:last-child { border-bottom:0; }
+.tree .node::before { content:""; position:absolute; left:calc(4px + var(--d,0) * 22px); top:0; bottom:0; width:1.5px; background:var(--line); display:var(--guide,block); }
+.tree .node b { font-weight:650; }
+.tree .pid { font-size:12.5px; color:var(--mute); background:var(--sunk); border-radius:4px; padding:0 6px; }
+.tree .cli { color:var(--mute); flex-basis:100%; overflow-wrap:anywhere; }
+
+/* === DIALOG === */
+#modal { position:fixed; inset:0; background:rgb(10 14 13 / .55); display:none; align-items:center; justify-content:center; z-index:10; padding:16px; }
+.dlg { background:var(--panel); color:var(--ink); border-radius:10px; width:min(760px,100%); max-height:86vh; display:flex; flex-direction:column; box-shadow:0 18px 50px rgb(0 0 0 / .3); }
+.dlg > header { display:flex; align-items:center; gap:12px; padding:14px 18px; border-bottom:1px solid var(--line); }
+.dlg > header h2 { margin:0; font-size:17px; }
+.dlg > header button { margin-left:auto; }
+#modal-body { padding:16px 18px 20px; overflow:auto; }
+.dlg h3 { font-size:13px; color:var(--mute); margin:16px 0 6px; font-weight:650; }
+.dlg dd { font-family:var(--mono); font-size:13px; }
+.verdict { display:inline-flex; align-items:center; gap:8px; font-weight:700; font-size:17px; padding:6px 12px; border-radius:6px; margin-bottom:12px; }
+.verdict[data-verdict=malicious] { background:var(--cherry-soft); color:var(--cherry); }
+.verdict[data-verdict=benign] { background:color-mix(in srgb,var(--ok) 14%,transparent); color:var(--ok); }
+.why { white-space:pre-wrap; margin:0; }
+.busy { color:var(--mute); }
+
+@media (max-width:1100px) { .lanes { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:820px) { .run { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:600px) { .lanes { grid-template-columns:minmax(0,1fr); } .lane { max-height:none; } .pair { grid-template-columns:minmax(0,1fr); } .status { width:100%; order:3; } }
+@media (prefers-reduced-motion:no-preference) { .status .dot { transition:background .3s, box-shadow .3s; } }
+</style>
+</head>
+<body>
+<!-- === MARKUP === -->
+<div class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M17 4c-1 5-3 8-7 11M17 4c2 5 5 7 8 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="10" cy="21" r="7" fill="var(--cherry)"/><circle cx="23" cy="19" r="6" fill="var(--cherry)" opacity=".8"/></svg>
+    Cherry
+  </div>
+  <div class="status" id="status-wrap" data-state="idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status">No VM running.</span></div>
+  <div class="timeline">
+    <label for="replay">Session</label>
+    <select id="replay"><option value="">Live</option></select>
+    <label for="slider" class="sr">Time in session</label>
+    <input type="range" id="slider" min="0" max="0" value="0" step="1" disabled>
+    <span id="tlabel" aria-live="off"></span>
+  </div>
+</div>
+<nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+  <button role="tab" id="t-run" data-tab="run" aria-controls="tab-run" aria-selected="true">Run</button>
+  <button role="tab" id="t-activity" data-tab="activity" aria-controls="tab-activity" aria-selected="false" tabindex="-1">Activity <span class="count" id="c-all">0</span></button>
+  <button role="tab" id="t-tree" data-tab="tree" aria-controls="tab-tree" aria-selected="false" tabindex="-1">Process tree</button>
+</nav>
+<main>
+  <section role="tabpanel" id="tab-run" aria-labelledby="t-run">
+    <div class="run">
+      <div class="panel">
+        <h2>Run a sample</h2>
+        <p class="lede">Cherry restores the clean snapshot, copies the sample into the VM and records what it does.</p>
+        <div class="field">
+          <label for="os">Windows version</label>
+          <select id="os"><option value="win11">Windows 11</option><option value="win10">Windows 10</option></select>
+        </div>
+        <div class="field">
+          <span class="label" id="sample-label">Sample</span>
+          <div class="drop" id="drop">
+            <input type="file" id="sample" accept=".zip" aria-labelledby="sample-label" aria-describedby="sample-hint sample-err">
+          </div>
+          <span class="hint" id="sample-hint">A .zip archive. It is extracted to the guest's Desktop\temp folder.</span>
+          <span class="err" id="sample-err" role="alert"></span>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="b-run">Run sample</button>
+          <button class="btn stop" id="b-stop">Stop VM</button>
+        </div>
+        <div class="log">
+          <span class="label" id="out-label">Output</span>
+          <pre class="out" id="out" aria-labelledby="out-label" aria-live="polite"></pre>
+          <button class="btn small" id="copy-cmd" hidden>Copy install command</button>
+        </div>
+        <div class="notice" role="note">
+          <b>Samples have internet access.</b>
+          Their traffic leaves through this machine's connection and can reveal your public IP address. Route the host through a VPN or a dedicated uplink before running real malware.
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Prepare the VM</h2>
+        <p class="lede">Needed once per Windows version, before the first run.</p>
+        <ol class="steps">
+          <li>
+            <h3>Create the VM</h3>
+            <p>Builds the VM and its isolated network from a Windows installer ISO.</p>
+            <div class="pair">
+              <div class="field"><label for="iso">Installer ISO path</label><input type="text" id="iso" placeholder="/path/to/Win11.iso" spellcheck="false" autocomplete="off"></div>
+              <div class="field"><label for="ip">Host IP on the VM network</label><input type="text" id="ip" value="192.168.222.1" spellcheck="false" autocomplete="off" inputmode="decimal"></div>
+            </div>
+            <button class="btn" id="b-setup">Create VM</button>
+          </li>
+          <li>
+            <h3>Install Windows and the guest agent</h3>
+            <p>Starts the VM. Install Windows, then run the command Cherry shows here in an administrator Command Prompt.</p>
+            <button class="btn" id="b-install">Start VM for install</button>
+          </li>
+          <li>
+            <h3>Save the clean snapshot</h3>
+            <p>Shuts the VM down and saves it. Every run starts from this state.</p>
+            <button class="btn" id="b-finish">Save snapshot</button>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section role="tabpanel" id="tab-activity" aria-labelledby="t-activity" hidden>
+    <div class="act-head">
+      <p id="act-hint">Run a sample, or pick a recorded session at the top, to see what it did.</p>
+      <figure id="shot"><figcaption id="shotcap">VM screen</figcaption><img id="shotimg" alt="Screenshot of the VM at the selected time"></figure>
+    </div>
+    <div class="lanes">
+      <section class="lane" data-k="proc" aria-labelledby="h-proc"><header><span class="sw" aria-hidden="true"></span><h2 id="h-proc">Processes</h2><span class="n" id="n-proc">0</span></header><div class="cards" id="row-proc"></div></section>
+      <section class="lane" data-k="reg" aria-labelledby="h-reg"><header><span class="sw" aria-hidden="true"></span><h2 id="h-reg">Registry</h2><span class="n" id="n-reg">0</span></header><div class="cards" id="row-reg"></div></section>
+      <section class="lane" data-k="net" aria-labelledby="h-net"><header><span class="sw" aria-hidden="true"></span><h2 id="h-net">Network</h2><span class="n" id="n-net">0</span></header><div class="cards" id="row-net"></div></section>
+      <section class="lane" data-k="http" aria-labelledby="h-http"><header><span class="sw" aria-hidden="true"></span><h2 id="h-http">HTTP</h2><span class="n" id="n-http">0</span></header><div class="cards" id="row-http"></div></section>
+    </div>
+  </section>
+
+  <section role="tabpanel" id="tab-tree" aria-labelledby="t-tree" hidden>
+    <div class="tree" id="tree"></div>
+  </section>
+</main>
+<div id="modal">
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <header><h2 id="modal-title">Details</h2><button class="btn small" id="modal-close">Close</button></header>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// === API ===
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const OS_NAME = { win10: "Windows 10", win11: "Windows 11" };
+
+async function api(method, path, body) {
+  const opt = { method };
+  if (body instanceof FormData) opt.body = body;
+  else if (body) { opt.headers = { "Content-Type": "application/json" }; opt.body = JSON.stringify(body); }
+  const res = await fetch(path, opt);
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) throw new Error((data && data.error) || res.status + " " + res.statusText);
+  return data;
+}
+
+// === TABS (WAI-ARIA tabs: arrow keys move between them) ===
+const tabs = [...document.querySelectorAll("#tabs [role=tab]")];
+function selectTab(b, focus) {
+  for (const t of tabs) {
+    const on = t === b;
+    t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = !on;
+  }
+  if (focus) b.focus();
+}
+tabs.forEach((b, i) => {
+  b.onclick = () => selectTab(b);
+  b.onkeydown = e => {
+    const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (d) { e.preventDefault(); selectTab(tabs[(i + d + tabs.length) % tabs.length], true); }
+  };
+});
+
+// === DIALOG ===
+const modal = $("modal");
+let lastFocus = null;
+function openDialog(title, build) {
+  if (modal.style.display !== "flex") lastFocus = document.activeElement; // re-render keeps the opener
+  $("modal-title").textContent = title;
+  const body = $("modal-body"); body.replaceChildren(); build(body);
+  modal.style.display = "flex";
+  $("modal-close").focus();
+}
+function closeDialog() { modal.style.display = "none"; if (lastFocus) lastFocus.focus(); }
+$("modal-close").onclick = closeDialog;
+modal.onclick = e => { if (e.target === modal) closeDialog(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape" && modal.style.display === "flex") closeDialog(); });
+
+// Detail rows are [{k, v, g?}]; rows with a group (e.g. "Headers") go under a heading.
+function detailList(parent, rows) {
+  let dl = null, group;
+  for (const r of rows || []) {
+    if (!dl || (r.g || "") !== group) {
+      group = r.g || "";
+      if (group) parent.appendChild(el("h3", null, group));
+      dl = el("dl"); parent.appendChild(dl);
+    }
+    dl.append(el("dt", null, r.k), el("dd", null, r.v));
+  }
+  if (!dl) parent.appendChild(el("p", "busy", "The guest sent no details for this event."));
+}
+
+// === RUN TAB ACTIONS ===
+const out = $("out");
+const say = t => { out.textContent = t; $("copy-cmd").hidden = true; };
+function action(btn, busyText, fn) {
+  btn.onclick = async () => {
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = busyText;
+    try { await fn(); } catch (e) { say("Failed: " + e.message); }
+    finally { btn.disabled = false; btn.textContent = label; refreshState(); }
+  };
+}
+const osv = () => $("os").value;
+const osLabel = o => OS_NAME[o] || o;
+
+$("sample").onchange = () => {
+  $("sample-err").textContent = "";
+  $("drop").classList.toggle("has", $("sample").files.length > 0);
+};
+action($("b-setup"), "Creating VM…", async () => {
+  if (!$("iso").value.trim()) { say("Enter the path of a Windows installer ISO first."); $("iso").focus(); return; }
+  say((await api("POST", "/api/setup", { os: osv(), iso: $("iso").value.trim(), ip: $("ip").value.trim() })).message);
+});
+action($("b-install"), "Starting VM…", async () => {
+  say("Starting " + osLabel(osv()) + " for install…");
+  const msg = (await api("POST", "/api/install", { os: osv() })).message;
+  say(msg);
+  const cmd = msg.split("\n").find(l => l.startsWith("curl.exe "));
+  if (cmd) { const b = $("copy-cmd"); b.hidden = false; b.dataset.cmd = cmd; }
+});
+$("copy-cmd").onclick = async () => {
+  const b = $("copy-cmd");
+  try { await navigator.clipboard.writeText(b.dataset.cmd); b.textContent = "Copied"; }
+  catch (_) { b.textContent = "Copy failed: select the command above"; }
+  setTimeout(() => b.textContent = "Copy install command", 2000);
+};
+action($("b-finish"), "Saving snapshot…", async () => say((await api("POST", "/api/finish", { os: osv() })).message));
+action($("b-stop"), "Stopping…", async () => { say((await api("POST", "/api/stop", { os: osv() })).message); await loadSessions(); });
+action($("b-run"), "Starting…", async () => {
+  const f = $("sample").files[0];
+  if (!f) { $("sample-err").textContent = "Choose a .zip sample to run."; $("sample").focus(); return; }
+  say("Uploading " + f.name + " and starting " + osLabel(osv()) + "…");
+  const fd = new FormData();
+  fd.append("os", osv());      // must come before the file: the server streams
+  fd.append("sample", f);
+  const r = await api("POST", "/api/run", fd);
+  say("Running " + f.name + " on " + osLabel(osv()) + ". Session " + r.session + ".\nActivity shows what it does as it happens.");
+  sel.value = ""; slider.disabled = true;
+  await loadSessions();
+});
+
+// === STATE + LIVE POLLING ===
+let state = { running: false, session: "" };
+function ago(t) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000));
+  return s < 5 ? "just now" : s < 60 ? s + " s ago" : Math.round(s / 60) + " min ago";
+}
+async function refreshState() {
+  try { state = await api("GET", "/api/state"); } catch (_) { return; }
+  paintStatus();
+}
+function paintStatus() {
+  const w = $("status-wrap"), s = $("status");
+  if (sel.value) {
+    w.dataset.state = "replay";
+    s.textContent = "Replaying the session from " + sel.options[sel.selectedIndex].textContent + ".";
+  } else if (state.running) {
+    w.dataset.state = "running";
+    s.textContent = osLabel(state.os) + " is running. " + (state.last_seen ? "Guest agent last checked in " + ago(state.last_seen) + "." : "Waiting for the guest agent to check in.");
+  } else {
+    w.dataset.state = "idle";
+    s.textContent = "No VM running.";
+  }
+}
+setInterval(refreshState, 2000);
+setInterval(() => { if (state.running && !sel.value) loadView(state.session, null); }, 1000);
+
+// === REPLAY ===
+const sel = $("replay"), slider = $("slider");
+async function loadSessions() {
+  const list = await api("GET", "/api/sessions");
+  const cur = sel.value;
+  sel.length = 1;
+  for (const s of list || []) {
+    const o = el("option", null, new Date(s.mod_time).toLocaleString());
+    o.value = s.id; sel.appendChild(o);
+  }
+  sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
+}
+const timeText = (at, max) => at + " s of " + max + " s";
+sel.onchange = async () => {
+  slider.value = 0;
+  paintStatus();
+  if (!sel.value) { slider.disabled = true; $("tlabel").textContent = ""; $("shot").style.display = "none"; clearView(); return; }
+  await loadView(sel.value, 0);
+  slider.max = lastDuration; slider.disabled = false;
+  $("tlabel").textContent = timeText(0, lastDuration);
+  loadShot(sel.value, 0);
+};
+let debounce;
+slider.oninput = () => {
+  $("tlabel").textContent = timeText(slider.value, slider.max);
+  clearTimeout(debounce);
+  debounce = setTimeout(() => { if (sel.value) { loadView(sel.value, slider.value); loadShot(sel.value, slider.value); } }, 150);
+};
+function loadShot(id, at) {
+  const img = $("shotimg"), box = $("shot");
+  img.onload = () => { box.style.display = "block"; $("shotcap").textContent = "VM screen at " + at + " s"; };
+  img.onerror = () => box.style.display = "none";
+  img.src = "/api/sessions/" + encodeURIComponent(id) + "/screenshot?at=" + encodeURIComponent(at) + "&_=" + Date.now();
+}
+
+// === RENDERING (textContent only: values are malware-controlled) ===
+let lastDuration = 0, lastSig = "";
+async function loadView(id, at) {
+  if (!id) return;
+  let v;
+  try { v = await api("GET", "/api/sessions/" + encodeURIComponent(id) + "/view" + (at == null ? "" : "?at=" + encodeURIComponent(at))); }
+  catch (e) { $("act-hint").textContent = "Could not load activity: " + e.message; return; }
+  lastDuration = v.duration || 0;
+  if (at == null) slider.max = lastDuration;
+  const sig = JSON.stringify(v);
+  if (sig === lastSig) return;       // skip re-render (and scroll reset) when nothing changed
+  lastSig = sig;
+  renderView(v);
+}
+function clearView() { lastSig = ""; renderView({}); }
+
+const LANES = [
+  ["proc", "No processes started yet."], ["reg", "No registry values set yet."],
+  ["net", "No outside connections yet."], ["http", "No HTTP requests captured yet."],
+];
+function renderView(v) {
+  let total = 0;
+  for (const [k, empty] of LANES) {
+    const cards = v[k] || [], row = $("row-" + k);
+    total += cards.length;
+    $("n-" + k).textContent = cards.length;
+    row.replaceChildren();
+    if (!cards.length) row.appendChild(el("span", "empty", empty));
+    for (const c of cards) row.appendChild(makeCard(c));
+  }
+  $("c-all").textContent = total;
+  $("act-hint").textContent = v.duration == null
+    ? "Run a sample, or pick a recorded session at the top, to see what it did."
+    : "Newest first. Times are seconds since the session started. Values come from the sample's VM: treat them as hostile.";
+  const tree = $("tree"); tree.replaceChildren();
+  if (!(v.tree || []).length) tree.appendChild(el("p", "empty", "The process tree appears once the guest agent reports in.")).style.padding = "4px 16px";
+  for (const n of v.tree || []) {
+    const d = el("div", "node");
+    d.style.setProperty("--d", n.depth || 0);
+    if (!n.depth) d.style.setProperty("--guide", "none");
+    d.append(el("b", null, n.name || "Unknown"), el("span", "pid mono", "PID " + (n.pid || "?")));
+    if (n.cmdline && n.cmdline !== "Unknown") d.appendChild(el("span", "cli mono", n.cmdline));
+    tree.appendChild(d);
+  }
+}
+function makeCard(c) {
+  const d = el("article", "card");
+  const meta = el("div", "meta");
+  meta.append(el("b", null, c.title || c.kind), el("time", null, "+" + c.at + " s"));
+  d.appendChild(meta);
+  const dl = el("dl");
+  for (const kv of c.fields || []) dl.append(el("dt", null, kv.k), el("dd", null, kv.v));
+  d.appendChild(dl);
+  const btns = el("div", "btns");
+  const det = el("button", "btn small", "Details");
+  det.onclick = () => openDialog(c.title || "Details", body => detailList(body, c.detail));
+  const ai = el("button", "btn small", "Ask AI");
+  ai.setAttribute("aria-label", "Ask the AI whether this " + (c.title || "event").toLowerCase() + " is malicious");
+  ai.onclick = async () => {
+    openDialog("AI verdict", body => body.appendChild(el("p", "busy", "Asking the model…")));
+    try {
+      const r = await api("POST", "/api/ai", { summary: c.summary || c.title });
+      openDialog("AI verdict", body => {
+        const v = el("div", "verdict", r.malicious ? "Malicious" : "Looks benign");
+        v.dataset.verdict = r.malicious ? "malicious" : "benign";
+        body.append(v, el("p", "why", r.explanation || "The model gave no explanation."));
+        body.appendChild(el("p", "hint", "A language model's opinion, not proof. Check the details yourself."));
+      });
+    } catch (e) {
+      openDialog("AI verdict", body => body.appendChild(el("p", "err", "The model could not be reached: " + e.message)));
+    }
+  };
+  btns.append(det, ai); d.appendChild(btns);
+  return d;
+}
+
+loadSessions().then(refreshState);
+clearView();
+</script>
+</body>
+</html>

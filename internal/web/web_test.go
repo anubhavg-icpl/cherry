@@ -1,0 +1,332 @@
+// Tests for the web API at the HTTP boundary, using fakes for the VM, builder
+// and classifier and a real session.Store in t.TempDir(). Each test is named
+// for the bug it blocks.
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/session"
+)
+
+const sid = "11111111-2222-3333-4444-555555555555"
+
+type fakeVM struct {
+	runs, shots atomic.Int32
+	stopGate    chan struct{} // if set, Stop blocks until closed
+	viewerGate  chan struct{}
+}
+
+func (f *fakeVM) Setup(os, iso, ip string) (string, error) { return "ok " + iso + " " + ip, nil }
+func (f *fakeVM) InstallRun(string) error                  { return nil }
+func (f *fakeVM) FinishInstall(string) error               { return nil }
+func (f *fakeVM) Run(string) error                         { f.runs.Add(1); return nil }
+func (f *fakeVM) Screenshot(string) ([]byte, error)        { f.shots.Add(1); return []byte("png"), nil }
+func (f *fakeVM) HostIP(string) string                     { return "10.0.0.1" }
+func (f *fakeVM) Stop(string) error {
+	if f.stopGate != nil {
+		<-f.stopGate
+	}
+	return nil
+}
+func (f *fakeVM) LaunchViewer() error {
+	if f.viewerGate != nil {
+		<-f.viewerGate
+	}
+	return nil
+}
+
+type fakeBuilder struct {
+	mu    sync.Mutex
+	until int64
+}
+
+func (b *fakeBuilder) Build(_ []session.Event, until int64) analysis.View {
+	b.mu.Lock()
+	b.until = until
+	b.mu.Unlock()
+	return analysis.View{}
+}
+
+type fakeAI struct{ err error }
+
+func (a fakeAI) Classify(context.Context, string) (bool, string, error) {
+	return true, "because", a.err
+}
+
+type env struct {
+	srv *Server
+	vm  *fakeVM
+	b   *fakeBuilder
+	cfg config.Config
+	st  *session.Store
+}
+
+func newEnv(t *testing.T, ai fakeAI) *env {
+	t.Helper()
+	cfg := config.Config{Root: t.TempDir()}
+	e := &env{vm: &fakeVM{}, b: &fakeBuilder{}, cfg: cfg, st: session.NewStore(cfg.SessionsDir())}
+	e.srv = New(Deps{Cfg: cfg, Store: e.st, VM: e.vm, Builder: e.b, AI: ai,
+		InstallCommand: func(ip string) string { return "cmd " + ip }})
+	e.srv.screenshotEvery = 10 * time.Millisecond
+	t.Cleanup(e.srv.Close)
+	return e
+}
+
+func (e *env) do(req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	e.srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) post(path, body string) *httptest.ResponseRecorder {
+	return e.do(httptest.NewRequest("POST", path, strings.NewReader(body)))
+}
+
+func upload(t *testing.T, osName, filename string, content []byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	mw.WriteField("os", osName) // order matters: os before sample
+	fw, _ := mw.CreateFormFile("sample", filename)
+	fw.Write(content)
+	mw.Close()
+	req := httptest.NewRequest("POST", "/api/run", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
+}
+
+func TestStopDoesNotBlockOnViewer(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.vm.stopGate = make(chan struct{}) // VM.Stop hangs, like joining the vncviewer thread did
+	e.vm.viewerGate = make(chan struct{})
+	defer close(e.vm.stopGate)
+	defer close(e.vm.viewerGate)
+	if rec := e.do(upload(t, "win10", "a.zip", []byte("x"))); rec.Code != 200 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	done := make(chan int)
+	go func() { done <- e.post("/api/stop", `{"os":"win10"}`).Code }()
+	select {
+	case code := <-done:
+		if code != 200 {
+			t.Fatalf("stop code %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("/api/stop blocked on the VM")
+	}
+}
+
+func TestRunRejectsNonZip(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	rec := e.do(upload(t, "win10", "evil.exe", []byte("MZ")))
+	if rec.Code != 400 {
+		t.Fatalf("got %d, want 400", rec.Code)
+	}
+	if _, err := os.Stat(e.cfg.CurrentZip()); err == nil {
+		t.Fatal("non-zip upload was written to CurrentZip")
+	}
+	if e.vm.runs.Load() != 0 {
+		t.Fatal("VM started for a rejected upload")
+	}
+	// a rejected run must not leave the server wedged as "busy"
+	if rec := e.do(upload(t, "win10", "ok.zip", []byte("z"))); rec.Code != 200 {
+		t.Fatalf("run after rejection: %d", rec.Code)
+	}
+}
+
+func TestRunStreamsUploadToCurrentZip(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 1<<16) // 1 MiB
+	rec := e.do(upload(t, "win11", "s.zip", payload))
+	if rec.Code != 200 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	got, err := os.ReadFile(e.cfg.CurrentZip())
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("CurrentZip mismatch (err=%v, len=%d)", err, len(got))
+	}
+	var resp struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if id, active := e.st.Current(); id != resp.Session || !active {
+		t.Fatalf("store current=%q active=%v, resp=%q", id, active, resp.Session)
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(e.cfg.CurrentZip()), "*.part"))
+	if len(leftovers) != 0 {
+		t.Fatalf("temp files left behind: %v", leftovers)
+	}
+}
+
+func TestSecondRunWhileActiveIs409(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	if rec := e.do(upload(t, "win10", "a.zip", []byte("1"))); rec.Code != 200 {
+		t.Fatalf("first run: %d", rec.Code)
+	}
+	if rec := e.do(upload(t, "win10", "b.zip", []byte("2"))); rec.Code != 409 {
+		t.Fatalf("second run: %d, want 409", rec.Code)
+	}
+	if e.vm.runs.Load() != 1 {
+		t.Fatalf("VM.Run called %d times", e.vm.runs.Load())
+	}
+	if b, _ := os.ReadFile(e.cfg.CurrentZip()); string(b) != "1" {
+		t.Fatal("rejected second run overwrote the active sample")
+	}
+}
+
+func TestUnknownOSRejected(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	for _, p := range []string{"/api/setup", "/api/install", "/api/finish", "/api/stop"} {
+		if rec := e.post(p, `{"os":"win95"}`); rec.Code != 400 {
+			t.Errorf("%s: got %d, want 400", p, rec.Code)
+		}
+	}
+	if rec := e.do(upload(t, "../../etc", "a.zip", []byte("1"))); rec.Code != 400 {
+		t.Errorf("run: got %d, want 400", rec.Code)
+	}
+	if e.vm.runs.Load() != 0 {
+		t.Error("VM touched for an unknown OS")
+	}
+}
+
+func TestAIErrorReturns502(t *testing.T) {
+	e := newEnv(t, fakeAI{err: errors.New("ollama down")})
+	rec := e.post("/api/ai", `{"summary":"x: y"}`)
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "ollama down") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// writeSession lays down a session file with the given event timestamps.
+func writeSession(t *testing.T, e *env, tss ...int64) {
+	t.Helper()
+	os.MkdirAll(e.cfg.SessionsDir(), 0o755)
+	var sb strings.Builder
+	for _, ts := range tss {
+		b, _ := json.Marshal(session.Event{TS: ts, Type: "proc", Data: json.RawMessage(`{}`)})
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(e.cfg.SessionsDir(), sid+".jsonl"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestViewAtConvertsRelativeSecondsToCutoff(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	writeSession(t, e, 1_000_000, 1_003_000)
+	get := func(q string) int {
+		return e.do(httptest.NewRequest("GET", "/api/sessions/"+sid+"/view"+q, nil)).Code
+	}
+	// at=N covers the whole second N, matching the "+N s" labels on cards.
+	if c := get("?at=5"); c != 200 || e.b.until != 1_005_999 {
+		t.Fatalf("at=5: code %d until %d, want 1005999", c, e.b.until)
+	}
+	if c := get("?at=0"); c != 200 || e.b.until != 1_000_999 {
+		t.Fatalf("at=0: code %d until %d, want 1000999 (all of second 0)", c, e.b.until)
+	}
+	if c := get(""); c != 200 || e.b.until != 0 {
+		t.Fatalf("no at: code %d until %d, want 0 (all)", c, e.b.until)
+	}
+	if c := get("?at=-1"); c != 400 {
+		t.Fatalf("negative at: %d", c)
+	}
+	if rec := e.do(httptest.NewRequest("GET", "/api/sessions/..%2f..%2fx/view", nil)); rec.Code != 400 && rec.Code != 404 {
+		t.Fatalf("traversal id: %d", rec.Code)
+	}
+}
+
+func TestScreenshotPicksNewestAtOrBefore(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	writeSession(t, e, 100_000)
+	dir := e.cfg.ScreenshotsDir(sid)
+	os.MkdirAll(dir, 0o755)
+	for name, body := range map[string]string{"99000": "early", "101000": "a", "102500": "b", "104000": "c"} {
+		os.WriteFile(filepath.Join(dir, name+".png"), []byte(body), 0o644)
+	}
+	get := func(q string) *httptest.ResponseRecorder {
+		return e.do(httptest.NewRequest("GET", "/api/sessions/"+sid+"/screenshot"+q, nil))
+	}
+	if rec := get("?at=3"); rec.Code != 200 || rec.Body.String() != "b" {
+		t.Fatalf("at=3: %d %q, want b", rec.Code, rec.Body)
+	}
+	if rec := get("?at=0"); rec.Body.String() != "early" { // cutoff = end of second 0 (100999); 101000 is after it
+		t.Fatalf("at=0: %d %q, want early", rec.Code, rec.Body)
+	}
+	if rec := get(""); rec.Body.String() != "c" {
+		t.Fatalf("no at: %q, want newest", rec.Body)
+	}
+	os.RemoveAll(dir)
+	if rec := get("?at=3"); rec.Code != 404 {
+		t.Fatalf("no screenshots: %d, want 404", rec.Code)
+	}
+}
+
+func TestScreenshotLoopStopsOnStop(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	if rec := e.do(upload(t, "win10", "a.zip", []byte("1"))); rec.Code != 200 {
+		t.Fatalf("run: %d", rec.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.vm.shots.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if e.vm.shots.Load() < 2 {
+		t.Fatal("loop never captured")
+	}
+	if rec := e.post("/api/stop", `{"os":"win10"}`); rec.Code != 200 {
+		t.Fatalf("stop: %d", rec.Code)
+	}
+	time.Sleep(30 * time.Millisecond) // let any in-flight tick settle
+	n := e.vm.shots.Load()
+	time.Sleep(100 * time.Millisecond) // ten intervals
+	if e.vm.shots.Load() != n {
+		t.Fatalf("loop kept capturing after stop: %d -> %d", n, e.vm.shots.Load())
+	}
+	// and a fresh run is allowed again
+	if rec := e.do(upload(t, "win10", "a.zip", []byte("1"))); rec.Code != 200 {
+		t.Fatalf("rerun after stop: %d", rec.Code)
+	}
+}
+
+func TestIndexIsServedAndInstallMessageHasCommand(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	if rec := e.do(httptest.NewRequest("GET", "/", nil)); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Cherry") {
+		t.Fatalf("index: %d", rec.Code)
+	}
+	rec := e.post("/api/install", `{"os":"win10"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "cmd 10.0.0.1") {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Replay at 0s must have a screen: the first capture happens at Run, not one
+// interval later (found by the browser e2e: short runs had no screenshot).
+func TestFirstScreenshotIsTakenImmediatelyOnRun(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.srv.screenshotEvery = time.Hour
+	if rec := e.do(upload(t, "win10", "a.zip", []byte("1"))); rec.Code != 200 {
+		t.Fatalf("run: %d", rec.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.vm.shots.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e.vm.shots.Load() < 1 {
+		t.Fatal("no screenshot until the first interval elapsed")
+	}
+}

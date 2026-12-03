@@ -1,0 +1,477 @@
+// browser_test.go: the full UI → API → guest → UI loop, driven through a real
+// headless Chromium (chromedp). Everything is the production code path except
+// the two things CI cannot run:
+//
+//   - libvirt: fakeVM (Run/Stop are recorded, Screenshot returns a real PNG)
+//   - the Windows OS readings: winFake feeds the REAL internal/agent session
+//     loop, which talks HTTP to the REAL guest API like the service in the VM
+//
+// The LLM is an httptest server speaking /chat/completions. Guest browsing is
+// a real HTTP request through the real MITM proxy to a real upstream.
+//
+// Skipped when no Chromium/Chrome is installed. Set CHERRY_E2E_ARTIFACTS=<dir>
+// to keep screenshots of each step as reviewable evidence.
+package e2e
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/chromedp"
+
+	"github.com/anubhavg-icpl/cherry/internal/agent"
+	"github.com/anubhavg-icpl/cherry/internal/ai"
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/capture"
+	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/guestapi"
+	"github.com/anubhavg-icpl/cherry/internal/session"
+	"github.com/anubhavg-icpl/cherry/internal/vm"
+	"github.com/anubhavg-icpl/cherry/internal/web"
+)
+
+// winFake stands in for Toolhelp32 / the TCP table / the registry. It starts
+// as a quiet desktop; infect() then adds what a sample would do.
+type winFake struct {
+	mu    sync.Mutex
+	procs []agent.Proc
+	conns []agent.Conn
+	regs  []agent.RegValue
+}
+
+func (w *winFake) Processes() ([]agent.Proc, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]agent.Proc(nil), w.procs...), nil
+}
+func (w *winFake) Conns() ([]agent.Conn, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]agent.Conn(nil), w.conns...), nil
+}
+func (w *winFake) Values() ([]agent.RegValue, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]agent.RegValue(nil), w.regs...), nil
+}
+
+func (w *winFake) infect() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.procs = append(w.procs, agent.Proc{PID: 4242, PPID: 100, Name: "evil.exe",
+		Path: `C:\Users\a\Desktop\temp\evil.exe`, Cmdline: `evil.exe --beacon <img src=x onerror=alert(1)>`})
+	w.conns = append(w.conns, agent.Conn{LocalAddr: netip.MustParseAddr("192.168.222.2"), LocalPort: 49700,
+		RemoteAddr: netip.MustParseAddr("8.8.8.8"), RemotePort: 443, State: "Established", PID: 4242})
+	w.regs = append(w.regs, agent.RegValue{Path: `HKEY_USERS\S-1-5-21-1\Software\Microsoft\Windows\CurrentVersion\Run`,
+		Name: "evil", Value: `C:\Users\a\Desktop\temp\evil.exe`})
+}
+
+type pngVM struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *pngVM) rec(s string)                         { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
+func (f *pngVM) Setup(o, _, _ string) (string, error) { f.rec("setup " + o); return "ok", nil }
+func (f *pngVM) InstallRun(o string) error            { f.rec("install " + o); return nil }
+func (f *pngVM) FinishInstall(o string) error         { f.rec("finish " + o); return nil }
+func (f *pngVM) Run(o string) error                   { f.rec("run " + o); return nil }
+func (f *pngVM) Stop(o string) error                  { f.rec("stop " + o); return nil }
+func (f *pngVM) HostIP(string) string                 { return "192.168.222.1" }
+func (f *pngVM) LaunchViewer() error                  { return nil }
+func (f *pngVM) Screenshot(string) ([]byte, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(1, 1, color.RGBA{200, 0, 0, 255})
+	var b bytes.Buffer
+	err := png.Encode(&b, img)
+	return b.Bytes(), err
+}
+func (f *pngVM) called(s string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c == s {
+			return true
+		}
+	}
+	return false
+}
+
+func findBrowser() string {
+	for _, b := range []string{"chromium", "chromium-browser", "google-chrome-stable", "google-chrome"} {
+		if p, err := exec.LookPath(b); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
+	browser := findBrowser()
+	if browser == "" {
+		t.Skip("no Chromium/Chrome on PATH; the browser-driven e2e needs one")
+	}
+	repo, _ := filepath.Abs("../..")
+	root := t.TempDir()
+	cfg := config.Config{Root: root}
+	os.MkdirAll(cfg.SessionsDir(), 0o755)
+	os.MkdirAll(filepath.Dir(cfg.AgentExe()), 0o755)
+	os.WriteFile(cfg.AgentExe(), []byte("MZagent"), 0o644)
+	artifacts := os.Getenv("CHERRY_E2E_ARTIFACTS")
+
+	// ---- the host stack, wired like cmd/cherry ----
+	store := session.NewStore(cfg.SessionsDir())
+	ca, err := capture.LoadOrCreateCA(cfg.CADir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	enr, err := analysis.NewEnricher(filepath.Join(repo, "db", "GeoLite2-Country.mmdb"),
+		filepath.Join(repo, "db", "countries.json"), filepath.Join(repo, "db", "msft-public-ips.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enr.Close()
+	var aiPrompt string
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		aiPrompt = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Malicious: a Run key pointing at a dropped exe is persistence."}}]}`)
+	}))
+	defer llm.Close()
+	fvm := &pngVM{}
+	ui := web.New(web.Deps{Cfg: cfg, Store: store, VM: fvm, Builder: enr, AI: ai.New(llm.URL+"/v1", "m"),
+		InstallCommand: vm.InstallCommand, Logf: t.Logf})
+	defer ui.Close()
+	uiSrv := httptest.NewServer(ui)
+	defer uiSrv.Close()
+	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(),
+		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand}).Handler())
+	defer guestSrv.Close()
+	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
+		if _, active := store.Current(); !active {
+			return nil
+		}
+		_, err := store.Append(typ, data)
+		return err
+	})
+	proxy.AllowPrivate = true // the "internet" below is a loopback upstream
+	proxyLn, _ := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	go proxy.Serve(ctx, proxyLn)
+
+	// ---- the guest: the real agent session loop with fast intervals ----
+	win := &winFake{procs: []agent.Proc{{PID: 4, Name: "System"}, {PID: 100, PPID: 4, Name: "explorer.exe", Path: `C:\Windows\explorer.exe`}}}
+	desktop := t.TempDir()
+	ag, err := agent.New(agent.Config{BaseURL: guestSrv.URL, Dest: desktop,
+		Sources: agent.Sources{Procs: win, Net: win, Reg: win}, Logf: t.Logf,
+		PollIdle: 100 * time.Millisecond, PollActive: 200 * time.Millisecond,
+		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentDone := make(chan struct{})
+	go func() { ag.Run(ctx); close(agentDone) }()
+
+	// ---- the sample the analyst uploads ----
+	sample := filepath.Join(t.TempDir(), "sample.zip")
+	{
+		var b bytes.Buffer
+		zw := zip.NewWriter(&b)
+		w, _ := zw.Create("evil.exe")
+		w.Write([]byte("MZ not really"))
+		zw.Close()
+		os.WriteFile(sample, b.Bytes(), 0o644)
+	}
+
+	// ---- the analyst's browser ----
+	actx, acancel := chromedp.NewExecAllocator(ctx, append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))...)
+	defer acancel()
+	bctx, bcancel := chromedp.NewContext(actx, chromedp.WithLogf(t.Logf))
+	defer bcancel()
+	type step = chromedp.Action[chromedp.Void]
+	shot := func(name string) step {
+		return func(c context.Context, tg *chromedp.Target) (chromedp.Void, error) {
+			if artifacts == "" {
+				return chromedp.Void{}, nil
+			}
+			buf, err := chromedp.FullScreenshot(90)(c, tg)
+			if err != nil {
+				return chromedp.Void{}, err
+			}
+			os.MkdirAll(artifacts, 0o755)
+			return chromedp.Void{}, os.WriteFile(filepath.Join(artifacts, name+".png"), buf, 0o644)
+		}
+	}
+	waitJS := func(js string) step {
+		return chromedp.Poll[chromedp.Void](js, chromedp.WithPollingInterval(100*time.Millisecond),
+			chromedp.WithPollingTimeout(30*time.Second))
+	}
+	text := func(id string) string {
+		s, err := chromedp.Run(bctx, chromedp.Text(chromedp.ID(id)))
+		if err != nil {
+			t.Fatalf("read #%s: %v", id, err)
+		}
+		return s
+	}
+	tab := func(name string) step { return chromedp.Click(chromedp.CSS(`[data-tab="` + name + `"]`)) }
+	if err := chromedp.Do(bctx, chromedp.Navigate("about:blank")); err != nil {
+		t.Fatalf("start browser: %v", err)
+	}
+	// A dialog would mean guest data was executed as markup (the sample's
+	// command line below carries an XSS payload).
+	var dialogMu sync.Mutex
+	var dialog string
+	go func() {
+		for ev, err := range chromedp.Events(bctx, page.JavascriptDialogOpening) {
+			if err != nil {
+				return
+			}
+			dialogMu.Lock()
+			dialog = ev.Message
+			dialogMu.Unlock()
+			chromedp.Call(bctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: true})
+		}
+	}()
+
+	// Step 1: UI → API: upload the sample and run.
+	if err := chromedp.Do(bctx,
+		chromedp.Navigate(uiSrv.URL),
+		chromedp.WaitVisible(chromedp.ID("b-run")),
+		chromedp.SetValue(chromedp.ID("os"), "win10"),
+		chromedp.SetUploadFiles(chromedp.ID("sample"), []string{sample}),
+		shot("1-before-run"),
+		chromedp.Click(chromedp.ID("b-run")),
+		waitJS(`document.getElementById("out").textContent.includes("Session ")`),
+		shot("1b-running"),
+	); err != nil {
+		t.Fatalf("run from UI: %v", err)
+	}
+	out := text("out")
+	id, active := store.Current()
+	if !active || !strings.Contains(out, id) {
+		t.Fatalf("UI says %q, store session %q active=%v", out, id, active)
+	}
+	if !fvm.called("run win10") {
+		t.Fatal("Run click did not reach the VM layer")
+	}
+
+	// Step 2: API → guest: the agent sees the session, fetches and unpacks the sample.
+	waitFor(t, 10*time.Second, "agent to extract the uploaded sample", func() bool {
+		b, err := os.ReadFile(filepath.Join(desktop, "evil.exe"))
+		return err == nil && string(b) == "MZ not really"
+	})
+	waitFor(t, 10*time.Second, "agent's baseline process tree", func() bool { return hasType(store, id, "proctree") })
+
+	// Step 3: the "sample" acts: new process, persistence, C2 connection, HTTP beacon.
+	win.infect()
+	upstreamLn, err := net.Listen("tcp", "127.0.0.2:0") // not on the exclusion list, unlike 127.0.0.1
+	if err != nil {
+		t.Skipf("cannot bind 127.0.0.2: %v", err)
+	}
+	upstream := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "c2-ok") })}
+	go upstream.Serve(upstreamLn)
+	defer upstream.Close()
+	req, _ := http.NewRequest("POST", "http://"+proxyLn.Addr().String()+"/beacon?id=42", strings.NewReader("victim=lab-vm"))
+	req.Host = upstreamLn.Addr().String()
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(res.Body); string(b) != "c2-ok" {
+		t.Fatalf("MITM proxy did not relay the upstream answer: %q", b)
+	}
+	res.Body.Close()
+
+	// Step 4: guest → API → UI: live polling renders every kind of card.
+	if err := chromedp.Do(bctx,
+		tab("activity"),
+		waitJS(`["net","proc","reg","http"].every(k => document.querySelectorAll("#row-"+k+" .card").length >= 1)`),
+		shot("2-analysis-live"),
+	); err != nil {
+		t.Fatalf("live analysis cards never appeared: %v", err)
+	}
+	page := text("tab-activity")
+	for _, want := range []string{"evil.exe --beacon <img src=x onerror=alert(1)>", "United States", "/beacon?id=42", "victim=lab-vm"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("analysis tab is missing %q:\n%s", want, page)
+		}
+	}
+
+	// Step 5: process tree tab shows the sample under explorer.
+	if err := chromedp.Do(bctx,
+		tab("tree"),
+		waitJS(`document.getElementById("tree").textContent.includes("evil.exe")`),
+		shot("3-process-tree"),
+	); err != nil {
+		t.Fatalf("process tree: %v", err)
+	}
+	if tree := text("tree"); !strings.Contains(tree, "4242") {
+		t.Errorf("tree lacks the sample PID: %q", tree)
+	}
+
+	// Step 5b: View Detail shows the raw event the agent posted.
+	if err := chromedp.Do(bctx,
+		tab("activity"),
+		chromedp.Click(chromedp.CSS(`#row-proc .card .btns button:nth-child(1)`)),
+		waitJS(`document.getElementById("modal").style.display !== "none" && document.getElementById("modal-body").textContent.length > 0`),
+		shot("3b-view-detail"),
+		chromedp.Click(chromedp.ID("modal-close")),
+	); err != nil {
+		t.Fatalf("view detail: %v", err)
+	}
+
+	// Step 6: UI → API → LLM: AI verdict on the registry card.
+	if err := chromedp.Do(bctx,
+		tab("activity"),
+		chromedp.Click(chromedp.CSS(`#row-reg .card .btns button:nth-child(2)`)),
+		waitJS(`document.querySelector("#modal-body [data-verdict]") !== null`),
+		shot("4-ai-verdict"),
+	); err != nil {
+		t.Fatalf("AI verdict: %v", err)
+	}
+	if verdict := text("modal-body"); !strings.HasPrefix(verdict, "Malicious") || !strings.Contains(verdict, "Run key") {
+		t.Errorf("verdict modal = %q", verdict)
+	}
+	if !strings.Contains(aiPrompt, "CurrentVersion") {
+		t.Errorf("LLM did not receive the registry card summary: %s", aiPrompt)
+	}
+
+	// Step 7: UI → API → guest: Stop ends the session; the agent stands down.
+	if err := chromedp.Do(bctx,
+		chromedp.Click(chromedp.ID("modal-close")),
+		tab("run"),
+		chromedp.Click(chromedp.ID("b-stop")),
+		waitJS(`!document.getElementById("b-stop").disabled`),
+		shot("4b-stopped"),
+	); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if _, active := store.Current(); active {
+		t.Fatal("session still active after Stop")
+	}
+	waitFor(t, 5*time.Second, "VM stop", func() bool { return fvm.called("stop win10") })
+	time.Sleep(400 * time.Millisecond) // > PollActive: let the agent notice "no"
+	before := countEvents(store, id)
+	time.Sleep(time.Second) // 10 sniff ticks: a still-running collector would post
+	if after := countEvents(store, id); after != before {
+		t.Errorf("agent kept posting after Stop: %d → %d events", before, after)
+	}
+
+	// Step 8: replay of the finished session, plus a recorded screenshot.
+	if err := chromedp.Do(bctx,
+		chromedp.Reload(),
+		waitJS(`document.querySelectorAll("#replay option").length >= 2`),
+	); err != nil {
+		t.Fatalf("replay list: %v", err)
+	}
+	if _, err := chromedp.Run(bctx, chromedp.Evaluate[bool](`(()=>{const s=document.getElementById("replay"); s.value=`+jsString(id)+`; s.dispatchEvent(new Event("change")); return true})()`)); err != nil {
+		t.Fatalf("select replay: %v", err)
+	}
+	// Replay opens at 0s (nothing yet), so drag the time slider to the end the
+	// way an analyst would; that also loads the screenshot panel.
+	if err := chromedp.Do(bctx,
+		waitJS(`!document.getElementById("slider").disabled`), // max may be 0: a run this fast fits in one second
+		chromedp.Evaluate[chromedp.Void](`(()=>{const s=document.getElementById("slider"); s.value=s.max; s.dispatchEvent(new Event("input"))})()`),
+		tab("activity"),
+		waitJS(`document.querySelectorAll("#row-proc .card").length >= 1 && document.getElementById("shot").style.display === "block"`),
+		shot("5-replay"),
+	); err != nil {
+		diag, _ := chromedp.Run(bctx, chromedp.Evaluate[string](`JSON.stringify({max: document.getElementById("slider").max, val: document.getElementById("slider").value, sel: document.getElementById("replay").value, proc: document.querySelectorAll("#row-proc .card").length, shot: document.getElementById("shot").style.display, src: document.getElementById("shotimg").src})`))
+		t.Fatalf("replay: %v; page state %s", err, diag)
+	}
+	// Step 9: the same replay in dark mode, then at phone width (390px). The
+	// overflow check always runs: a value or layout wider than the screen
+	// makes the whole page scroll sideways on a phone.
+	if err := chromedp.Do(bctx,
+		func(c context.Context, tg *chromedp.Target) (chromedp.Void, error) {
+			_, err := chromedp.Call(c, emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{
+				Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}})
+			return chromedp.Void{}, err
+		},
+		shot("6-dark-replay"),
+		chromedp.EmulateViewport(390, 844, chromedp.EmulateScale(2)),
+		shot("7-phone-activity"),
+		tab("tree"),
+		shot("7b-phone-tree"),
+		tab("run"),
+		shot("7c-phone-run"),
+	); err != nil {
+		t.Fatalf("dark/phone views: %v", err)
+	}
+	for _, name := range []string{"run", "activity", "tree"} {
+		if err := chromedp.Do(bctx, tab(name)); err != nil {
+			t.Fatalf("tab %s: %v", name, err)
+		}
+		wide, err := chromedp.Run(bctx, chromedp.Evaluate[bool](`document.documentElement.scrollWidth > window.innerWidth`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wide {
+			t.Errorf("%s tab scrolls sideways at 390px", name)
+		}
+	}
+
+	res, err = http.Get(uiSrv.URL + "/api/sessions/" + id + "/screenshot")
+	if err != nil || res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Errorf("no screenshot was recorded for the session (%v)", err)
+	}
+	if res != nil {
+		res.Body.Close()
+	}
+	dialogMu.Lock()
+	if dialog != "" {
+		t.Errorf("a JavaScript dialog opened: guest data was executed as markup (%q)", dialog)
+	}
+	dialogMu.Unlock()
+	cancel()
+	<-agentDone
+}
+
+func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func hasType(s *session.Store, id, typ string) bool {
+	evs, _ := s.Load(id)
+	for _, e := range evs {
+		if e.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func countEvents(s *session.Store, id string) int {
+	evs, _ := s.Load(id)
+	return len(evs)
+}
+
+func jsString(s string) string { b, _ := json.Marshal(s); return string(b) }

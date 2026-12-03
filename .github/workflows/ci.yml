@@ -1,0 +1,34 @@
+# One job = `just check` plus the browser e2e. Actions are pinned to full
+# commit SHAs (supply-chain hygiene); bump them deliberately, with the tag in
+# the trailing comment. Permissions are read-only: CI never publishes.
+name: ci
+on:
+  push:
+    branches: [master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet (host and Windows agent)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./cmd/cherry-agent/ ./internal/agent/
+      # ubuntu-latest ships Google Chrome, so the browser e2e runs here too.
+      - name: test
+        run: go test -race -count=1 ./...
+      - name: build
+        run: |
+          go build -o cherry ./cmd/cherry
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent.exe ./cmd/cherry-agent

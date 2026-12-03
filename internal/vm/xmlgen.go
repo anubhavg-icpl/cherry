@@ -1,0 +1,118 @@
+// Domain and network XML for libvirt, rendered from text/template.
+//
+// Invariants (wire contract with internal/firewall / the VNC viewer, see config):
+//   - VNC is pinned to config.VNCPort with autoport off; LaunchViewer and the
+//     web screenshot loop both assume it.
+//   - Networks attach to config.Bridge and are NAT; the DHCP pool is
+//     .2 .. broadcast-1 so the host keeps .1 (or whatever IP was chosen).
+//   - Every interpolated string goes through esc: ISO paths are user input.
+package vm
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"net/netip"
+	"strings"
+	"text/template"
+
+	"github.com/anubhavg-icpl/cherry/internal/config"
+)
+
+var funcs = template.FuncMap{"esc": func(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s)) // strings.Builder never errors
+	return b.String()
+}}
+
+var domainTmpl = template.Must(template.New("domain").Funcs(funcs).Parse(`<domain type='kvm'>
+  <name>{{esc .Name}}</name>
+  <memory unit='MiB'>{{.MemoryMB}}</memory>
+  <vcpu placement='static'>{{.VCPUs}}</vcpu>
+  <os><type arch='x86_64' machine='pc-q35-6.2'>hvm</type></os>
+  <features><acpi/><apic/><vmport state='off'/></features>
+  <kvm><hidden state='on'/></kvm>
+  <cpu mode='host-passthrough' check='partial'>
+    <model fallback='allow'/>
+    <feature policy='disable' name='hypervisor'/>
+  </cpu>
+  <clock offset='localtime'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='{{esc .Disk}}'/>
+      <target dev='sda' bus='sata'/>
+      <boot order='1'/>
+      <address type='drive' controller='0' bus='0' target='0' unit='0'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='{{esc .ISO}}'/>
+      <target dev='sdb' bus='sata'/>
+      <readonly/>
+      <boot order='2'/>
+      <address type='drive' controller='0' bus='0' target='0' unit='1'/>
+    </disk>
+    <interface type='network'>
+      <source network='{{esc .Network}}'/>
+      <model type='e1000e'/>
+    </interface>
+    <input type='tablet' bus='usb'/>
+    <graphics type='vnc' port='{{.VNCPort}}' listen='0.0.0.0' autoport='no' sharePolicy='ignore'/>
+    <video><model type='virtio' vram='16384' heads='1'/></video>
+    <memballoon model='virtio'/>
+  </devices>
+</domain>`))
+
+var networkTmpl = template.Must(template.New("network").Funcs(funcs).Parse(`<network>
+  <name>{{esc .Name}}</name>
+  <forward mode='nat'><nat><port start='1024' end='8001'/></nat></forward>
+  <bridge name='{{.Bridge}}' stp='on' delay='0'/>
+  <mac address='{{esc .MAC}}'/>
+  <ip address='{{.IP}}' netmask='{{.Netmask}}'>
+    <dhcp><range start='{{.DHCPStart}}' end='{{.DHCPEnd}}'/></dhcp>
+  </ip>
+</network>`))
+
+type domainSpec struct {
+	Name, Disk, ISO, Network string
+	MemoryMB, VCPUs, VNCPort int
+}
+
+func domainXML(s domainSpec) (string, error) {
+	s.VNCPort = config.VNCPort
+	return render(domainTmpl, s)
+}
+
+// dhcpRange returns the /24 netmask and the pool .2 .. broadcast-1 for ip.
+func dhcpRange(ip string) (netmask, start, end string, err error) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is4() {
+		return "", "", "", fmt.Errorf("invalid IPv4 address %q", ip)
+	}
+	o := a.As4()
+	return "255.255.255.0", fmt.Sprintf("%d.%d.%d.2", o[0], o[1], o[2]), fmt.Sprintf("%d.%d.%d.254", o[0], o[1], o[2]), nil
+}
+
+func networkXML(name, ip, mac string) (string, error) {
+	mask, start, end, err := dhcpRange(ip)
+	if err != nil {
+		return "", err
+	}
+	return render(networkTmpl, map[string]string{
+		"Name": name, "IP": ip, "MAC": mac, "Bridge": config.Bridge,
+		"Netmask": mask, "DHCPStart": start, "DHCPEnd": end,
+	})
+}
+
+func render(t *template.Template, data any) (string, error) {
+	var b bytes.Buffer
+	if err := t.Execute(&b, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}

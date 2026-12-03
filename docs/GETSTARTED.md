@@ -1,0 +1,128 @@
+# Install
+
+Cherry runs on **Linux hosts** and analyses **Windows 10/11 guests**. Everything
+is Go: the host (`cherry`) and the guest agent (`cherry-agent.exe`). Nothing
+else is installed inside the VM.
+
+## Prerequisites
+
+- Go 1.27+ and git
+- KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
+- Optional: a VNC viewer on PATH as `vncviewer` (e.g. TigerVNC) for a live VM
+  window. Without it Cherry still records screenshots through libvirt.
+
+Debian/Ubuntu:
+
+```bash
+sudo apt install qemu-kvm libvirt-daemon-system tigervnc-viewer
+```
+
+Arch Linux:
+
+```bash
+sudo pacman -S qemu-full libvirt tigervnc
+```
+
+Let your user talk to the system libvirt socket, then log in again:
+
+```bash
+sudo usermod -aG libvirt "$USER"
+```
+
+## Build
+
+```bash
+git clone git@github.com:anubhavg-icpl/cherry.git
+cd cherry
+just build          # or the two commands below
+# go build -o cherry ./cmd/cherry
+# GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent.exe ./cmd/cherry-agent
+```
+
+`cherry` is the host. `bin/cherry-agent.exe` is the guest agent; the host
+serves it to the VM, so build it before installing a guest.
+
+## Isolate the guest network (do not skip)
+
+```bash
+sudo ./cherry firewall                 # WAN interface detected from the default route
+sudo ./cherry firewall -wan eth0 -net 192.168.222.0/24   # explicit
+```
+
+This writes one nftables table, `inet cherry`, and enables IP forwarding. The
+guest can reach the internet but not your LAN; on the host it can only reach
+DHCP/DNS (libvirt's dnsmasq), the Cherry guest API (tcp/8000) and the capture
+proxy (tcp/8080). Guest HTTP and HTTPS (ports 80/443) are redirected to the
+proxy so they are recorded and decrypted.
+
+Re-running replaces the table; `sudo ./cherry firewall -remove` deletes it. The
+rules do not survive a reboot: run the command again after booting.
+
+## Get a Windows ISO
+
+Download a Windows 10 or 11 ISO from Microsoft
+(https://www.microsoft.com/software-download/windows10ISO). Windows 10 is the
+tested guest.
+
+## Start Cherry
+
+```bash
+./cherry            # from the repo root; or: ./cherry -root /path/to/checkout
+```
+
+The UI opens at http://127.0.0.1:5006 (set `CHERRY_NO_BROWSER=1` to not open a
+browser). Ctrl+C shuts everything down cleanly.
+
+## Set up the VM
+
+1. Choose win10 or win11.
+2. On the Run tab, under "Prepare the VM", paste the absolute ISO path into
+   "Installer ISO path".
+3. Keep the default "Host IP on the VM network" (192.168.222.1) or pick one inside the `-net` you gave
+   `cherry firewall`. This is the host's address on the VM bridge.
+4. Click "Create VM". A VM window opens (if `vncviewer` is installed).
+
+Install Windows as usual (no product key needed; pick Pro). Do not reuse a
+password you use anywhere else. The guest gets its address by DHCP.
+
+## Install the Cherry guest agent
+
+1. In the Cherry UI, pick the Windows version and click "Start VM for install".
+   The VM starts and the Output box shows a one-line command, with a
+   "Copy install command" button. The same command is served inside the VM at
+   `http://<the-ip-you-set>:8000/install`.
+2. In the VM, open **Command Prompt as administrator** and run that command. It
+   uses Windows' built-in `curl.exe` to download `cherry-agent.exe` from the
+   host, then `cherry-agent.exe install`:
+   - copies itself to `C:\Program Files\Cherry\`,
+   - trusts the Cherry capture CA (LocalMachine Root store),
+   - installs and starts the `CherryAgent` Windows service.
+3. Re-running the command updates the agent. `"C:\Program Files\Cherry\cherry-agent.exe" uninstall`
+   removes the service.
+
+## Take the clean snapshot
+
+Click "Save snapshot" (step 3 of "Prepare the VM"). Every run starts by reverting to this snapshot.
+
+## Run a sample
+
+1. Put the sample(s) in a .zip.
+2. On the Run tab, pick the Windows version, choose the .zip, click "Run sample".
+3. The agent downloads the zip and extracts it to the Desktop `temp` folder of
+   the user who installed the agent. Run the sample from there; Cherry records
+   processes, registry persistence keys, TCP connections, HTTP(S) requests and a
+   screenshot every 3 seconds.
+4. Watch the Activity and Process tree tabs. Click "Stop VM" when done. The VM is powered off.
+
+## Troubleshooting
+
+- **HTTPS certificate warnings in the VM:** the Cherry CA is not trusted. Re-run
+  the install command as administrator. The CA lives on the host in
+  `config/ca/` and is created on first start. If you delete it, re-run the
+  install command in the VM and take the snapshot again.
+- **No HTTP captured:** `sudo ./cherry firewall` was not run since boot.
+- **Agent log:** `C:\Program Files\Cherry\agent.log` in the VM.
+
+## AI mode (optional)
+
+See [USAGE.md](USAGE.md), section "AI-Mode".

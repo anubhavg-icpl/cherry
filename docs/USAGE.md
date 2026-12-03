@@ -1,0 +1,87 @@
+# Cherry Usage Guide
+
+## Installation
+Follow the steps in the [Getting Started Guide](GETSTARTED.md) to set up Cherry.
+
+## The tabs
+
+### Run
+The Run tab has two parts.
+
+**Run a sample** (left):
+- Windows version: Windows 10 or Windows 11. You can have at most two VMs, one per version.
+- Sample: a .zip archive. The guest agent extracts it to the guest's `Desktop\temp` folder.
+- Run sample: reverts to the clean snapshot, starts the VM and begins recording.
+- Stop VM: powers the VM off and ends the session.
+- Output: the result of the last action. After "Start VM for install" it shows the agent install command and a "Copy install command" button.
+
+**Prepare the VM** (right), needed once per Windows version, in order:
+1. Create the VM: from an installer ISO path and the host IP on the VM network.
+2. Start VM for install: install Windows, then run the shown command in an administrator Command Prompt.
+3. Save snapshot: every run starts from this state.
+
+Notes:
+- The snapshot is reverted when a run starts, not when you stop the VM.
+- Only one VM runs at a time.
+- Without the guest agent, Cherry still captures HTTP(S) and screenshots, but not processes, registry or connections.
+
+The header always says what is happening: which VM is running and when the guest agent last checked in, or which session you are replaying.
+
+### Activity
+Four lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).
+
+All values come from the sample's VM. Treat them as hostile; the UI shows them as plain text only.
+
+- Processes: processes started in the VM. Card: process name, command line, parent. Details: process name, PID, path, parent process, parent PID, command line.
+- Registry: suspicious registry values (see below). Card: name and value. Details: key path, name, full value.
+- Network: TCP connections to outside addresses (no content). The remote server is shown by IP address; the agent does not resolve names. Card: remote address, country (with flag; "N/A" when unknown), owning process. Details: local and remote address and port, country, TCP state, protocol, owning process and its PID.
+- HTTP: HTTP and decrypted HTTPS requests from the VM, captured by the host-side transparent MITM proxy (ports 80/443 only). Card: method, URL, start of the body. Details: URL, method, every request header (under "Headers"), and the body.
+
+#### Registry Notes
+Cherry counts a registry change as "suspicious" if it matches one of the following registry paths:
+- `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run`
+- `HKLM:\Software\Microsoft\Windows\CurrentVersion\Run`
+- `HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce`
+- `HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce`
+- `HKLM:\SYSTEM\CurrentControlSet\Services`
+- `HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon`
+- `HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Windows\AppInit_DLLs`
+
+### Process tree
+Every process started in the VM, indented under its parent, starting from explorer.exe. Each row shows the name, the PID and the command line.
+
+## Replay system
+The Replay system allows you to record and replay the execution of a malware sample on the VM. This is useful for debugging and analysis, as you can see exactly what the malware did during its execution.
+
+For now, when there's a lot of actions, the replay can be a bit slow.
+
+### How to use the Replay system
+Pick a recorded session (by date and time) in the "Session" list at the top; "Live" returns to the running VM. A time slider appears next to it.
+
+Move the slider to go through the run. Activity and Process tree show everything recorded up to and including the selected second, and the Activity tab shows the VM screen captured at that time (one screenshot every 3 seconds, the first one as the run starts).
+
+## AI-Mode
+
+The AI-Mode allows you to get a summary of the behavior of one action (network/process/registry/http) captured from the VM.
+To use the AI-Mode, click "Ask AI" on the card you want to check.
+
+It gives:
+- A verdict: "Malicious" or "Looks benign".
+- A short explanation from the model.
+
+### Installation of the AI-Mode
+
+The AI-Mode requires a running Ollama instance.
+
+Copy `.env.example` to `.env` and set MODEL=... (default: qwen2.5:14b). Set OLLAMA_URL to use a non-default Ollama endpoint (default: http://localhost:11434/v1).
+
+You can find more information about Ollama [here](https://ollama.com/download).
+
+### Some words about the AI-Mode
+
+The model only sees the one card, not the whole session. Use it as a helper, not as a final verdict.
+
+Sometimes, the model can send an invalid response, in this case, just try again. (You need a ~>8b model for better results).
+
+## Roadmap
+Planned work is tracked in the GitHub issues.

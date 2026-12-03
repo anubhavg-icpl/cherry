@@ -1,0 +1,16 @@
+config/net.json
+config/ca/
+tmp/
+MalwareSamples/
+db/current.zip
+db/sessions/*
+!db/sessions/.keep
+disks/*
+!disks/.keep
+
+# build output
+/cherry
+/bin/
+
+# local settings (see .env.example)
+.env

@@ -321,6 +321,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		v.IDS = append(v.IDS, idsCard(a, first))
 	}
 	flatten(tree, 0, baseline, &v.Tree)
+	v.Matrix = matrixOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File)
 	v.Verdict = withIDSVerdict(withYaraVerdict(verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File), v.File), alerts)
 	return v
 }

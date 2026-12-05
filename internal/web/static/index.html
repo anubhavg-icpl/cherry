@@ -14,7 +14,7 @@
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
   #exp-json #exp-html #exp-pcap #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
-  [data-tab=run|activity|tree|screen] are driven by browser_test.go.
+  [data-tab=run|activity|tree|matrix|screen] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
   "sample" or "url" (the server streams).
 
@@ -165,6 +165,15 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 #exports a { text-decoration:none; }
 
 /* === PROCESS TREE === */
+/* === ATT&CK TAB (#32): one column per tactic, MITRE's order; empty ones stay, dimmed === */
+.matrix { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; align-items:start; }
+.matrix .col { background:var(--sunk); border:1px solid var(--line); border-radius:var(--r); min-height:90px; }
+.matrix .col[data-empty] { opacity:.55; }
+.matrix .col h3 { font-size:13px; margin:0; padding:8px 10px; border-bottom:1px solid var(--line); background:var(--panel); border-radius:var(--r) var(--r) 0 0; display:flex; gap:6px; }
+.matrix .col h3 .n { margin-left:auto; color:var(--mute); font-weight:500; }
+.matrix .tech { display:block; width:calc(100% - 12px); margin:6px; text-align:left; font:inherit; font-size:12.5px; padding:6px 8px; border-radius:6px; border:1px solid color-mix(in srgb,var(--k-proc) 45%,var(--line)); background:color-mix(in srgb,var(--k-proc) 10%,var(--panel)); color:inherit; cursor:pointer; }
+.matrix .tech:hover, .matrix .tech:focus-visible { background:color-mix(in srgb,var(--k-proc) 22%,var(--panel)); }
+.matrix .tech b { display:block; font-size:12px; }
 .tree { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:10px 0; max-width:1100px; }
 .tree .node { position:relative; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; padding:7px 16px 7px calc(16px + var(--d,0) * 22px); border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent); }
 .tree .node:last-child { border-bottom:0; }
@@ -217,6 +226,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <button role="tab" id="t-run" data-tab="run" aria-controls="tab-run" aria-selected="true">Run</button>
   <button role="tab" id="t-activity" data-tab="activity" aria-controls="tab-activity" aria-selected="false" tabindex="-1">Activity <span class="count" id="c-all">0</span></button>
   <button role="tab" id="t-tree" data-tab="tree" aria-controls="tab-tree" aria-selected="false" tabindex="-1">Process tree</button>
+  <button role="tab" id="t-matrix" data-tab="matrix" aria-controls="tab-matrix" aria-selected="false" tabindex="-1">ATT&amp;CK <span class="count" id="c-matrix">0</span></button>
   <button role="tab" id="t-screen" data-tab="screen" aria-controls="tab-screen" aria-selected="false" tabindex="-1">Screen</button>
 </nav>
 <main>
@@ -322,6 +332,11 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 
   <section role="tabpanel" id="tab-tree" aria-labelledby="t-tree" hidden>
     <div class="tree" id="tree"></div>
+  </section>
+  <section role="tabpanel" id="tab-matrix" aria-labelledby="t-matrix" hidden>
+    <p class="hint" id="matrix-hint">MITRE ATT&amp;CK techniques this session showed, by tactic. Click one to see the events behind it.</p>
+    <div class="matrix" id="matrix"></div>
+    <p class="hint">ATT&amp;CK&reg; &copy; The MITRE Corporation, reproduced under its licence.</p>
   </section>
   <section role="tabpanel" id="tab-screen" aria-labelledby="t-screen" hidden>
     <div class="screen-bar">
@@ -794,6 +809,7 @@ function renderView(v) {
   $("act-hint").textContent = v.duration == null
     ? "Run a sample, or pick a recorded session at the top, to see what it did."
     : "Newest first. Times are seconds since the session started. Values come from the sample's VM: treat them as hostile.";
+  renderMatrix(v);
   const tree = $("tree"); tree.replaceChildren();
   if (!(v.tree || []).length) tree.appendChild(el("p", "empty", "The process tree appears once the guest agent reports in.")).style.padding = "4px 16px";
   for (const n of v.tree || []) {
@@ -804,6 +820,34 @@ function renderView(v) {
     if (n.cmdline && n.cmdline !== "Unknown") d.appendChild(el("span", "cli mono", n.cmdline));
     tree.appendChild(d);
   }
+}
+// renderMatrix fills the ATT&CK tab; a technique opens the cards carrying it.
+function renderMatrix(v) {
+  const box = $("matrix"); box.replaceChildren();
+  const cols = v.matrix || [];
+  const seen = new Set();
+  for (const col of cols) {
+    const d = el("div", "col");
+    const h = el("h3", null, col.name);
+    h.title = col.tactic;
+    h.appendChild(el("span", "n", String(col.techniques.length)));
+    d.appendChild(h);
+    if (!col.techniques.length) d.dataset.empty = "";
+    for (const t of col.techniques) {
+      seen.add(t.id);
+      const b = el("button", "tech");
+      b.dataset.tech = t.id;
+      b.append(el("b", "mono", t.id), document.createTextNode(t.name + (t.count > 1 ? " ×" + t.count : "")));
+      b.onclick = () => openDialog(t.id + " " + t.name, body => {
+        for (const k of ["proc", "reg", "file", "net", "http", "dns"])
+          for (const c of v[k] || []) if ((c.tags || []).some(x => x.id === t.id)) body.appendChild(makeCard(c));
+      });
+      d.appendChild(b);
+    }
+    box.appendChild(d);
+  }
+  $("c-matrix").textContent = seen.size;
+  if (!cols.length) box.appendChild(el("p", "empty", "Run a sample, or pick a recorded session, to see its techniques."));
 }
 function makeCard(c) {
   const d = el("article", "card");

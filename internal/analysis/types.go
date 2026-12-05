@@ -51,6 +51,7 @@ type View struct {
 	File     []Card          `json:"file"`
 	IDS      []Card          `json:"ids"` // Suricata alerts over the run's capture (#30), placed at their packet time
 	Tree     []ProcNode      `json:"tree"`
+	Matrix   []MatrixColumn  `json:"matrix"`           // ATT&CK by tactic over this view's cards (#32, matrix.go)
 	Sample   json.RawMessage `json:"sample,omitempty"` // sample.Info recorded by the host at run start
 	Verdict  Verdict         `json:"verdict"`          // over the cards in this view (so it follows the replay slider)
 }

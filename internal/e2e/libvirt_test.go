@@ -544,6 +544,9 @@ subprocess.Popen([pglog_path], start_new_session=True)
 	time.Sleep(3 * pace)
 	ui("Process tree tab", tab("tree"))
 	time.Sleep(pace)
+	// #32: the Atomic Red Team techniques laid out by tactic.
+	ui("ATT&CK tab: the matrix", tab("matrix"), chromedp.WaitVisible(chromedp.CSS(`#matrix [data-tech="T1543.002"]`)))
+	time.Sleep(2 * pace)
 	ui("Run tab: click Stop VM", tab("run"), chromedp.Click(chromedp.ID("b-stop")), outHas("Stopping VM for", time.Minute))
 
 	// #29: the run's packets, as the Download PCAP button serves them. The

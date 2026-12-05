@@ -394,6 +394,21 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	); err != nil {
 		t.Fatalf("ATT&CK tags / verdict not shown: %v (verdict %q)", err, text("verdict"))
 	}
+	// Step 4b' (#32): the ATT&CK tab puts the Run key under both of its
+	// tactics; clicking it lists the registry card that triggered it.
+	if err := chromedp.Do(bctx,
+		chromedp.Click(chromedp.ID("t-matrix")),
+		waitJS(`(() => { const cols = [...document.querySelectorAll("#matrix .col")];
+			const has = name => cols.some(c => c.querySelector("h3").firstChild.textContent === name && c.querySelector('[data-tech="T1547.001"]'));
+			return cols.length === 15 && has("Persistence") && has("Privilege Escalation"); })()`),
+		chromedp.Click(chromedp.CSS(`#matrix [data-tech="T1547.001"]`)),
+		waitJS(`document.getElementById("modal-title").textContent === "T1547.001 Registry Run Keys / Startup Folder" &&
+			[...document.querySelectorAll("#modal-body .card .tag")].some(t => t.textContent === "T1547.001")`),
+		chromedp.Click(chromedp.ID("modal-close")),
+		chromedp.Click(chromedp.ID("t-activity")),
+	); err != nil {
+		t.Fatalf("ATT&CK matrix: %v (matrix %q)", err, text("matrix"))
+	}
 
 	// Step 4c (#21): the verdict shows the sample's SHA-256, and the HTML
 	// report link downloads the session with the same verdict and hash.

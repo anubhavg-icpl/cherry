@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- ATT&CK tab (#32): the session's techniques laid out by tactic, from
+  MITRE ATT&CK Enterprise v20.1 (generated table, `go run
+  ./internal/analysis/attackgen`); click one to see the events behind it.
+  Tags follow v20: Clear Windows Event Logs is now T1685.005 (was
+  T1070.001) and Disable or Modify System Firewall T1686 (was T1562.004).
 - Suricata IDS (#30): when a run ends, its capture is replayed through
   Suricata with the analyst's rules in `rules/suricata/` (e.g. Emerging
   Threats Open). Alerts show in a new "IDS alerts" lane at their packet

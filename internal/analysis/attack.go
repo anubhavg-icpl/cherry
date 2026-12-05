@@ -67,9 +67,11 @@ var (
 	tRegsvr32   = technique{"T1218.010", "Regsvr32", 3}
 	tRundll32   = technique{"T1218.011", "Rundll32", 2}
 	tInhibit    = technique{"T1490", "Inhibit System Recovery", 5}
-	tClearLogs  = technique{"T1070.001", "Clear Windows Event Logs", 4}
+	// ATT&CK v20 revoked T1070.001 and T1562.004 for these (their
+	// revoked-by records); matrix_test.go fails on the next such move.
+	tClearLogs  = technique{"T1685.005", "Clear Windows Event Logs", 4}
 	tClearHist  = technique{"T1070.003", "Clear Command History", 3}
-	tFirewall   = technique{"T1562.004", "Disable or Modify System Firewall", 3}
+	tFirewall   = technique{"T1686", "Disable or Modify System Firewall", 3}
 	tNewUser    = technique{"T1136.001", "Local Account", 3}
 	tSysInfo    = technique{"T1082", "System Information Discovery", 1}
 	tOwner      = technique{"T1033", "System Owner/User Discovery", 1}

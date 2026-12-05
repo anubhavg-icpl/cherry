@@ -31,7 +31,12 @@ All notable changes to Cherry. The format follows
 - `just e2e-libvirt`: the whole of Cherry for real on the system libvirtd
   (network, domain, internal snapshot and revert, screenshots), with `sudo
   cherry firewall` and the guest's DNS, HTTP and HTTPS captured on their way
-  to the internet; cleans up after itself.
+  to the internet; cleans up after itself. Every step is a click in the UI
+  (Create VM, Start VM for install, Save snapshot, Run sample, the tabs,
+  Stop VM), paced so a headful run can be watched (`CHERRY_E2E_PACE=<ms>`),
+  and the sample runs Atomic Red Team tests: T1543.002 (TeamPCP user
+  service), T1037.004 (rc.local via sudo), T1546.004 (.bashrc, .profile)
+  and T1105 (download and run).
 - Screen tab: the VM's display in the browser, with mouse and keyboard, over
   a same-origin WebSocket (/api/vnc) bridged to libvirt's VNC; no external
   viewer needed. The VM's VNC display now listens on 127.0.0.1 only (it has
@@ -71,6 +76,11 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- HTTP(S) to a host with an unreachable address (a CDN edge blackholed on
+  this uplink) failed in the guest with 502 Bad Gateway: the redirect had
+  already accepted the guest's connection, so its client never tried the
+  name's next address. The proxy now does that fallback itself, by the
+  request's SNI or Host on the same port. Found by `just e2e-libvirt`.
 - New VMs use QEMU's current q35 machine type, which libvirt pins per VM at
   creation, instead of pc-q35-6.2: deprecated in QEMU 11.1, and Create VM
   would fail once a QEMU removes it. VMs created earlier keep pc-q35-6.2

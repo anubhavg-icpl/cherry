@@ -18,6 +18,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/anubhavg-icpl/cherry/internal/sample"
 )
 
 var errBadUpload = errors.New("bad upload")
@@ -49,7 +52,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	osName, dur, err := s.receiveUpload(r)
+	osName, dur, upName, err := s.receiveUpload(r)
 	if err != nil {
 		code := 500
 		if errors.Is(err, errBadUpload) {
@@ -58,6 +61,9 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, err.Error())
 		return
 	}
+	// Hash before booting: the IOCs are recorded even if the guest never
+	// reports (#21). A failure only loses the hashes, never the run.
+	info, infoErr := sample.Describe(s.d.Cfg.CurrentZip(), upName)
 	if err := s.d.VM.Run(osName); err != nil {
 		writeErr(w, 500, "failed to start VM: "+err.Error())
 		return
@@ -67,6 +73,14 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		go s.d.VM.Stop(osName) // don't leave a VM running that has no session
 		writeErr(w, 500, "could not start session: "+err.Error())
 		return
+	}
+
+	if infoErr == nil {
+		b, _ := json.Marshal(info)
+		_, infoErr = s.d.Store.Append("sample", b)
+	}
+	if infoErr != nil {
+		s.d.Logf("web: sample hashes: %v", infoErr)
 	}
 
 	// The viewer may block until its window closes, so it must not hold the
@@ -99,21 +113,21 @@ const (
 	maxRunSecs = 30 * 60 // also the cap on time left after extending
 )
 
-// receiveUpload streams the multipart body and returns the validated OS and
-// run limit (0 = none).
-func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, error) {
+// receiveUpload streams the multipart body and returns the validated OS,
+// run limit (0 = none) and the upload's base file name.
+func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, string, error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return "", 0, fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
+		return "", 0, "", fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
 	}
 	osName, dur := "", time.Duration(0)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
-			return "", 0, fmt.Errorf("%w: missing sample file", errBadUpload)
+			return "", 0, "", fmt.Errorf("%w: missing sample file", errBadUpload)
 		}
 		if err != nil {
-			return "", 0, fmt.Errorf("%w: %v", errBadUpload, err)
+			return "", 0, "", fmt.Errorf("%w: %v", errBadUpload, err)
 		}
 		switch part.FormName() {
 		case "os":
@@ -123,20 +137,20 @@ func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, error) {
 			b, _ := io.ReadAll(io.LimitReader(part, 16))
 			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 			if err != nil || n != 0 && (n < minRunSecs || n > maxRunSecs) {
-				return "", 0, fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
+				return "", 0, "", fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
 			}
 			dur = time.Duration(n) * s.unit
 		case "sample":
 			if !validOS(osName) {
-				return "", 0, fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
+				return "", 0, "", fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
 			}
 			if !strings.EqualFold(filepath.Ext(part.FileName()), ".zip") {
-				return "", 0, fmt.Errorf("%w: sample must be a .zip", errBadUpload)
+				return "", 0, "", fmt.Errorf("%w: sample must be a .zip", errBadUpload)
 			}
 			if err := s.saveZip(part); err != nil {
-				return "", 0, err
+				return "", 0, "", err
 			}
-			return osName, dur, nil
+			return osName, dur, filepath.Base(part.FileName()), nil
 		}
 	}
 }

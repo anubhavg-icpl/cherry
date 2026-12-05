@@ -5,6 +5,8 @@
 // This file is the contract shared with internal/web; change it with both.
 package analysis
 
+import "encoding/json"
+
 // KV is one labelled field on a card, in display order.
 type KV struct {
 	Key   string `json:"k"`
@@ -35,12 +37,13 @@ type ProcNode struct {
 // View is everything the UI renders for one point in time. Card slices are
 // newest first (the UI shows the latest on the left).
 type View struct {
-	Duration int64      `json:"duration"` // seconds from first to last event of the whole session
-	Net      []Card     `json:"net"`
-	Proc     []Card     `json:"proc"`
-	Reg      []Card     `json:"reg"`
-	HTTP     []Card     `json:"http"`
-	DNS      []Card     `json:"dns"`
-	Tree     []ProcNode `json:"tree"`
-	Verdict  Verdict    `json:"verdict"` // over the cards in this view (so it follows the replay slider)
+	Duration int64           `json:"duration"` // seconds from first to last event of the whole session
+	Net      []Card          `json:"net"`
+	Proc     []Card          `json:"proc"`
+	Reg      []Card          `json:"reg"`
+	HTTP     []Card          `json:"http"`
+	DNS      []Card          `json:"dns"`
+	Tree     []ProcNode      `json:"tree"`
+	Sample   json.RawMessage `json:"sample,omitempty"` // sample.Info recorded by the host at run start
+	Verdict  Verdict         `json:"verdict"`          // over the cards in this view (so it follows the replay slider)
 }

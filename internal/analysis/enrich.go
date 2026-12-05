@@ -227,6 +227,10 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			tree = objects(ev.Data)
 			continue
 		}
+		if ev.Type == "sample" { // host-written hashes (internal/sample), not guest data
+			v.Sample = ev.Data
+			continue
+		}
 		for _, o := range objects(ev.Data) {
 			tagged := func(c Card) Card {
 				c.Tags = tagsFor(ev.Type, o)

@@ -95,6 +95,7 @@ func run(host, home string) error {
 		BaseURL: fmt.Sprintf("http://%s:%d", host, config.GuestPort),
 		Dest:    filepath.Join(home, "Desktop", "temp"), // samples are unpacked where the analyst looks
 		Sources: agent.SystemSources(),
+		Files:   agent.FileRoots(home),
 		Logf:    logger.Printf,
 	})
 	if err != nil {

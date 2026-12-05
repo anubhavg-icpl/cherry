@@ -215,3 +215,18 @@ func trustHostCALinux(caURL string) error {
 	}
 	return nil
 }
+
+// FileRoots are the folders watched for file activity (files.go): the
+// world-writable drop zones, the analyst's home (caches skipped: browsers
+// churn them) and where installers put programs.
+func FileRoots(home string) []FileRoot {
+	return []FileRoot{
+		{Dir: "/tmp", Depth: 3},
+		{Dir: "/var/tmp", Depth: 3},
+		{Dir: "/dev/shm", Depth: 2},
+		{Dir: home, Depth: 4, Skip: []string{".cache", ".mozilla", "snap", ".var", "Trash"}},
+		{Dir: "/usr/local/bin", Depth: 0},
+		{Dir: "/usr/local/lib", Depth: 1},
+		{Dir: "/opt", Depth: 2},
+	}
+}

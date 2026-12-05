@@ -3,7 +3,8 @@
 //
 // WIRE CONTRACT with internal/guestapi (change both together): poll
 // GET /currentsession (body = session id or exactly "no"), fetch GET /download
-// (sample zip), POST JSON to /api/post/<proctree|proc|reg|net>.
+// (sample zip), POST JSON to /api/post/<proctree|proc|reg|net|file>, POST
+// raw dropped-file bytes to /api/drop (files.go).
 //
 // Behaviour kept from the script on purpose: samples are only extracted, never
 // executed (the analyst launches them); a failed download or unzip does not
@@ -37,15 +38,17 @@ type Config struct {
 	BaseURL string // http://<host>:8000
 	Dest    string // sample extraction folder (script: %USERPROFILE%\Desktop\temp)
 	Sources Sources
+	Files   []FileRoot // watched for file activity (files.go); none = not watched
 	Logf    func(string, ...any)
 
-	PollIdle, PollActive, TreeEvery, SniffEvery time.Duration
+	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
 
 type Agent struct {
 	cfg    Config
 	hostIP string
 	hc     *http.Client
+	upc    *http.Client // dropped-file uploads: up to dropMax bytes, so a longer timeout
 }
 
 func New(cfg Config) (*Agent, error) {
@@ -62,11 +65,13 @@ func New(cfg Config) (*Agent, error) {
 	def(&cfg.PollActive, 5*time.Second)
 	def(&cfg.TreeEvery, 5*time.Second)
 	def(&cfg.SniffEvery, 2*time.Second)
+	def(&cfg.FileEvery, 5*time.Second) // a scan walks thousands of entries: slower than the sniffers
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
 	// 5 s is the script's POST timeout: a hung host must not stall a collector tick.
-	return &Agent{cfg: cfg, hostIP: u.Hostname(), hc: &http.Client{Timeout: 5 * time.Second}}, nil
+	return &Agent{cfg: cfg, hostIP: u.Hostname(), hc: &http.Client{Timeout: 5 * time.Second},
+		upc: &http.Client{Timeout: 2 * time.Minute}}, nil
 }
 
 // Run polls for sessions until ctx ends.
@@ -213,6 +218,19 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
 			a.post(ctx, "reg", ev)
 		}
 	})
+	if len(a.cfg.Files) > 0 {
+		fsc := newFileScanner(a.cfg.Files) // per session: the baseline is the session's start
+		go1(a.cfg.FileEvery, func() {
+			evs := fsc.next()
+			if len(evs) == 0 {
+				return
+			}
+			a.post(ctx, "file", evs)
+			for _, e := range fsc.toUpload(evs) {
+				a.upload(ctx, e.Path)
+			}
+		})
+	}
 	go1(a.cfg.SniffEvery, func() {
 		conns, err := s.Net.Conns()
 		if err != nil {
@@ -224,6 +242,31 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
 			a.post(ctx, "net", ev)
 		}
 	})
+}
+
+// upload sends one dropped file's bytes; the host hashes them itself.
+func (a *Agent) upload(ctx context.Context, path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		a.cfg.Logf("drop %s: %v", path, err)
+		return
+	}
+	defer f.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.BaseURL+"/api/drop", io.LimitReader(f, dropMax))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-Cherry-Path", url.PathEscape(path)) // header-safe whatever the name
+	resp, err := a.upc.Do(req)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.cfg.Logf("drop %s: %v", path, err)
+		}
+		return
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
 }
 
 func (a *Agent) post(ctx context.Context, typ string, v any) {

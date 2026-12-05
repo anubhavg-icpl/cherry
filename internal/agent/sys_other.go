@@ -32,3 +32,6 @@ func Uninstall() error             { return errNotWindows }
 
 // DefaultHome is the user's home directory.
 func DefaultHome() string { h, _ := os.UserHomeDir(); return h }
+
+// FileRoots: no guest OS here, nothing watched.
+func FileRoots(string) []FileRoot { return nil }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,11 +51,12 @@ type fakeHost struct {
 	downloads atomic.Int32
 	mu        sync.Mutex
 	posts     map[string][][]byte
+	drops     map[string][]byte // X-Cherry-Path (unescaped) -> body
 	zip       []byte
 }
 
 func newHost(t *testing.T, zipBytes []byte) *fakeHost {
-	h := &fakeHost{posts: map[string][][]byte{}, zip: zipBytes}
+	h := &fakeHost{posts: map[string][][]byte{}, drops: map[string][]byte{}, zip: zipBytes}
 	h.session.Store("no")
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /currentsession", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(h.session.Load().(string))) })
@@ -66,6 +68,14 @@ func newHost(t *testing.T, zipBytes []byte) *fakeHost {
 		h.posts[r.PathValue("typ")] = append(h.posts[r.PathValue("typ")], b.Bytes())
 		h.mu.Unlock()
 		w.Write([]byte("Data received"))
+	})
+	mux.HandleFunc("POST /api/drop", func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		p, _ := url.PathUnescape(r.Header.Get("X-Cherry-Path"))
+		h.mu.Lock()
+		h.drops[p] = b.Bytes()
+		h.mu.Unlock()
 	})
 	h.srv = httptest.NewServer(mux)
 	t.Cleanup(h.srv.Close)
@@ -254,5 +264,44 @@ func TestPostedPayloadFieldNamesMatchHostAnalysis(t *testing.T) {
 	}
 	if !strings.Contains(string(h.first("proc")), `"ProcessName":"evil"`) {
 		t.Errorf("ProcessName must be the Get-Process style name without .exe: %s", h.first("proc"))
+	}
+}
+
+// #18 end to end in the agent: a file the sample drops during the session is
+// reported over /api/post/file and its bytes arrive at /api/drop; files
+// present before the session (the extracted sample) are not.
+func TestDroppedFileIsReportedAndUploaded(t *testing.T) {
+	h := newHost(t, makeZip(t, map[string]string{"sample.exe": "MZ sample"}))
+	watch := t.TempDir()
+	dest := filepath.Join(watch, "Desktop", "temp")
+	a, err := New(Config{
+		BaseURL: h.srv.URL, Dest: dest, Sources: Sources{Procs: &fakeSrc{}, Net: &fakeSrc{}, Reg: &fakeSrc{}},
+		Files:    []FileRoot{{Dir: watch, Depth: 4}},
+		PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond, TreeEvery: time.Hour,
+		SniffEvery: time.Hour, FileEvery: 10 * time.Millisecond, Logf: t.Logf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	h.session.Store("s1")
+	waitFor(t, "the sample to be extracted", func() bool { _, err := os.Stat(filepath.Join(dest, "sample.exe")); return err == nil })
+	time.Sleep(50 * time.Millisecond) // let the baseline scan run
+	payload := filepath.Join(watch, "AppData", "evil.dll")
+	os.MkdirAll(filepath.Dir(payload), 0o755)
+	os.WriteFile(payload, []byte("MZ dropped"), 0o644)
+	waitFor(t, "the drop upload", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return string(h.drops[payload]) == "MZ dropped" })
+	var evs []FileEvent
+	json.Unmarshal(h.first("file"), &evs)
+	if len(evs) != 1 || evs[0].Action != "created" || evs[0].Path != payload || evs[0].SHA256 != hexsum("MZ dropped") {
+		t.Fatalf("file events: %+v", evs)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.drops) != 1 {
+		t.Fatalf("uploaded more than the dropped file: %d", len(h.drops))
 	}
 }

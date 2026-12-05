@@ -10,6 +10,7 @@ package agent
 
 import (
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -91,3 +92,29 @@ func cmdLine(h windows.Handle) string {
 // fragile code in the agent.
 
 func (winSources) Conns() ([]Conn, error) { return gopsutilNet{}.Conns() }
+
+// FileRoots are the folders watched for file activity (files.go): where
+// samples drop payloads and persistence, in the analyst's profile and
+// system-wide. Browser and Windows caches are skipped: they churn on every
+// page view and would bury the sample's own files.
+func FileRoots(home string) []FileRoot {
+	skip := []string{"Cache", "Code Cache", "GPUCache", "INetCache", "WebCache", "Packages", "CacheStorage", "Service Worker"}
+	env := func(k, def string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return def
+	}
+	sys := env("SystemRoot", `C:\Windows`)
+	return []FileRoot{
+		{Dir: filepath.Join(home, "Desktop"), Depth: 3},
+		{Dir: filepath.Join(home, "Downloads"), Depth: 2},
+		{Dir: filepath.Join(home, "Documents"), Depth: 2},
+		{Dir: filepath.Join(home, "AppData", "Roaming"), Depth: 4, Skip: skip}, // includes the Startup folder
+		{Dir: filepath.Join(home, "AppData", "Local", "Temp"), Depth: 3},
+		{Dir: env("ProgramData", `C:\ProgramData`), Depth: 2, Skip: append(skip, "Microsoft")},
+		{Dir: env("PUBLIC", `C:\Users\Public`), Depth: 3},
+		{Dir: filepath.Join(sys, "Temp"), Depth: 2},
+		{Dir: filepath.Join(sys, "Tasks"), Depth: 2},
+	}
+}

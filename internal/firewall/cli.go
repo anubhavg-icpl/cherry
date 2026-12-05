@@ -17,8 +17,10 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anubhavg-icpl/cherry/internal/config"
 )
@@ -116,20 +118,42 @@ func detectWAN() (string, error) {
 	return defaultRouteIface(f)
 }
 
-// Run implements `firewall [-wan IF] [-net CIDR] [-remove]`.
+// Run implements `firewall [-wan IF] [-net CIDR] [-remove | -install-unit | -remove-unit]`.
 func Run(args []string) error {
 	fs := flag.NewFlagSet("firewall", flag.ContinueOnError)
 	wan := fs.String("wan", "", "WAN interface (default: from the default route)")
 	net := fs.String("net", "192.168.222.0/24", "guest network (private IPv4 CIDR)")
 	remove := fs.Bool("remove", false, "delete the cherry firewall table and exit")
+	install := fs.Bool("install-unit", false, "apply now and install+enable a systemd unit that re-applies at every boot")
+	uninstall := fs.Bool("remove-unit", false, "disable and delete the systemd unit (and the rules)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	if btoi(*remove)+btoi(*install)+btoi(*uninstall) > 1 {
+		return errors.New("-remove, -install-unit and -remove-unit are exclusive")
+	}
+	if *uninstall {
+		// disable --now runs ExecStop (firewall -remove) while the unit exists
+		if err := systemctl("disable", "--now", UnitName); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
+		if err := os.Remove(filepath.Join(unitDir, UnitName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := systemctl("daemon-reload"); err != nil {
+			return err
+		}
+		fmt.Println("removed", UnitName)
+		*remove = true
+	}
 	if *remove {
 		if err := Remove(); err != nil {
+			return err
+		}
+		if err := removeStamp(StampPath); err != nil {
 			return err
 		}
 		fmt.Println("removed nftables table inet", TableName)
@@ -138,6 +162,12 @@ func Run(args []string) error {
 	prefix, err := netip.ParsePrefix(*net)
 	if err != nil {
 		return fmt.Errorf("-net: %w", err)
+	}
+	// What the unit passes at boot: only what the analyst chose; the WAN is
+	// re-detected each boot unless pinned now.
+	unitArgs := []string{"-net", prefix.String()}
+	if *wan != "" {
+		unitArgs = append(unitArgs, "-wan", *wan)
 	}
 	if *wan == "" {
 		if *wan, err = detectWAN(); err != nil {
@@ -155,6 +185,33 @@ func Run(args []string) error {
 	if err := Apply(c); err != nil {
 		return err
 	}
+	if err := writeStamp(StampPath, c, time.Now()); err != nil {
+		return fmt.Errorf("rules applied, but Cherry cannot see that: %w", err)
+	}
 	fmt.Printf("applied table inet %s (bridge %s, net %s, wan %s)\n%s", TableName, c.Bridge, c.VMNet, c.WAN, Describe(chains))
+	if *install {
+		exe, err := selfPath()
+		if err != nil {
+			return err
+		}
+		path, err := installUnit(unitDir, exe, unitArgs)
+		if err != nil {
+			return err
+		}
+		if err := systemctl("daemon-reload"); err != nil {
+			return err
+		}
+		if err := systemctl("enable", "--now", UnitName); err != nil { // --now: shows active, and -remove-unit then runs ExecStop
+			return err
+		}
+		fmt.Printf("installed and enabled %s: the rules are re-applied at every boot\n", path)
+	}
 	return nil
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

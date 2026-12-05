@@ -30,14 +30,20 @@ type fakeVM struct {
 	runs, shots atomic.Int32
 	stopGate    chan struct{} // if set, Stop blocks until closed
 	viewerGate  chan struct{}
+	setupErr    error
 }
 
-func (f *fakeVM) Setup(os, iso, ip string) (string, error) { return "ok " + iso + " " + ip, nil }
-func (f *fakeVM) InstallRun(string) error                  { return nil }
-func (f *fakeVM) FinishInstall(string) error               { return nil }
-func (f *fakeVM) Run(string) error                         { f.runs.Add(1); return nil }
-func (f *fakeVM) Screenshot(string) ([]byte, error)        { f.shots.Add(1); return []byte("png"), nil }
-func (f *fakeVM) HostIP(string) string                     { return "10.0.0.1" }
+func (f *fakeVM) Setup(os, iso, ip string) (string, error) {
+	if f.setupErr != nil {
+		return "", f.setupErr
+	}
+	return "ok " + iso + " " + ip, nil
+}
+func (f *fakeVM) InstallRun(string) error           { return nil }
+func (f *fakeVM) FinishInstall(string) error        { return nil }
+func (f *fakeVM) Run(string) error                  { f.runs.Add(1); return nil }
+func (f *fakeVM) Screenshot(string) ([]byte, error) { f.shots.Add(1); return []byte("png"), nil }
+func (f *fakeVM) HostIP(string) string              { return "10.0.0.1" }
 func (f *fakeVM) Stop(string) error {
 	if f.stopGate != nil {
 		<-f.stopGate
@@ -377,5 +383,35 @@ func TestReboundHostnameIsRefused(t *testing.T) {
 		if rec := e.do(req); rec.Code != want {
 			t.Errorf("Host %q: %d, want %d", host, rec.Code, want)
 		}
+	}
+}
+
+// Setup refuses to overwrite an installed disk; the analyst must see that
+// reason, not a bare "500", or they cannot tell what to fix.
+func TestSetupFailureTellsTheAnalystWhy(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.vm.setupErr = errors.New("disk /x/win10.qcow2 already exists; refusing to overwrite it")
+	rec := e.post("/api/setup", `{"os":"win10","iso":"/i.iso","ip":"192.168.222.1"}`)
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("setup error: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The OS name becomes libvirt names and file paths, so anything not in
+// guestos must be refused before it reaches the VM layer, and the message
+// must list what IS accepted, Linux guests included.
+func TestUnknownGuestOSIsRefusedBeforeTheVMLayer(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	for _, os := range []string{"../win10", "win10 ", "Win10", "macos", ""} {
+		rec := e.post("/api/setup", `{"os":"`+os+`","iso":"/i.iso"}`)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "linux-deb") {
+			t.Errorf("os %q: %d %s", os, rec.Code, rec.Body)
+		}
+	}
+	if rec := e.do(upload(t, "../win10", "a.zip", []byte("1"))); rec.Code != 400 || e.vm.runs.Load() != 0 {
+		t.Fatalf("run with bad os: %d, runs %d", rec.Code, e.vm.runs.Load())
+	}
+	if rec := e.do(upload(t, "linux-rpm", "a.zip", []byte("1"))); rec.Code != 200 {
+		t.Fatalf("linux-rpm run: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"encoding/pem"
 	"net"
 	"os"
@@ -269,5 +270,22 @@ func TestHandOverGivesSamplesToHomeOwner(t *testing.T) {
 	fi, _ := os.Stat(f)
 	if fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode %v, want 0755", fi.Mode().Perm())
+	}
+}
+
+// Firefox reads policies.json; the path it installs from must be the file the
+// installer writes, or HTTPS in Firefox fails with certificate errors.
+func TestFirefoxPolicyInstallsTheCAFileTheInstallerWrites(t *testing.T) {
+	var p struct {
+		Policies struct {
+			Certificates struct{ Install []string }
+		}
+	}
+	if err := json.Unmarshal(firefoxPolicy(), &p); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(firefoxPolicyDir, firefoxCAFile)
+	if got := p.Policies.Certificates.Install; len(got) != 1 || got[0] != want {
+		t.Fatalf("Install = %v, want [%s]", got, want)
 	}
 }

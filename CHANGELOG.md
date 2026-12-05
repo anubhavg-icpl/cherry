@@ -23,6 +23,11 @@ All notable changes to Cherry. The format follows
   sample started by typing into the Screen tab, process, autostart, file and
   connection cards from the guest, then a URL run. The Screen tab is also
   tested against a real QEMU VNC server whenever QEMU and KVM are present.
+- Browser-driven tests run in a visible Chromium window with
+  `CHERRY_E2E_HEADFUL=1` (X11 or Wayland, whichever session is running).
+- The real-VM test opens a URL run in the guest user's default browser
+  through the agent's real launch path (xdg-open as that user, in their
+  session), with a pinned xdg-utils and a stand-in browser.
 - `just e2e-libvirt`: the whole of Cherry for real on the system libvirtd
   (network, domain, internal snapshot and revert, screenshots), with `sudo
   cherry firewall` and the guest's DNS, HTTP and HTTPS captured on their way
@@ -66,6 +71,10 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- New VMs use QEMU's current q35 machine type, which libvirt pins per VM at
+  creation, instead of pc-q35-6.2: deprecated in QEMU 11.1, and Create VM
+  would fail once a QEMU removes it. VMs created earlier keep pc-q35-6.2
+  (see GETSTARTED, Troubleshooting).
 - Screenshots were never recorded against a real libvirtd: go-libvirt fails
   to decode the screenshot reply's MIME type after streaming the image, and
   Cherry discarded the image with the error. The streamed image is now kept.

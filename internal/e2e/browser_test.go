@@ -119,6 +119,23 @@ func (f *pngVM) called(s string) bool {
 	return false
 }
 
+// browserOpts are the Chromium options of every browser-driven test.
+// Headless by default (CI, agents); CHERRY_E2E_HEADFUL=1 opens a visible
+// window on the desktop so a person can watch the test drive Cherry.
+func browserOpts(t *testing.T, browser string) []chromedp.ExecAllocatorOption {
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))
+	if os.Getenv("CHERRY_E2E_HEADFUL") != "" {
+		opts = append(opts, chromedp.Flag("headless", false), chromedp.Flag("hide-scrollbars", false), chromedp.Flag("mute-audio", false))
+		// The platform of the session actually running: a chromium-flags.conf
+		// forcing --ozone-platform=wayland makes Chromium exit under X11.
+		if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != "" {
+			opts = append(opts, chromedp.Flag("ozone-platform", "x11"))
+		}
+	}
+	return opts
+}
+
 func findBrowser() string {
 	for _, b := range []string{"chromium", "chromium-browser", "google-chrome-stable", "google-chrome"} {
 		if p, err := exec.LookPath(b); err == nil {
@@ -213,8 +230,7 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	}
 
 	// ---- the analyst's browser ----
-	actx, acancel := chromedp.NewExecAllocator(ctx, append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))...)
+	actx, acancel := chromedp.NewExecAllocator(ctx, browserOpts(t, browser)...)
 	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx, chromedp.WithLogf(t.Logf))
 	defer bcancel()

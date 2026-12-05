@@ -66,6 +66,8 @@ just e2e-vm    # a REAL Debian guest under QEMU/KVM: agent install (command and 
 ```
 
 The browser test needs Chromium or Chrome and skips without it. CI runs both on every push.
+Set `CHERRY_E2E_HEADFUL=1` on any browser-driven test (`just e2e`, `just e2e-vm`,
+`just e2e-libvirt`) to watch it in a visible Chromium window.
 `just e2e-vm` needs `qemu-system-x86_64`, a usable `/dev/kvm` and Chromium, but no root,
 libvirt or bridge (QEMU user networking); it downloads a pinned, checksummed Debian cloud
 image (~400 MB) once into `~/.cache/cherry-e2e` and takes a few minutes. Not in CI.

@@ -83,8 +83,7 @@ func TestScreenTabDrivesARealQEMU(t *testing.T) {
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
 
-	actx, acancel := chromedp.NewExecAllocator(ctx, append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))...)
+	actx, acancel := chromedp.NewExecAllocator(ctx, browserOpts(t, browser)...)
 	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx, chromedp.WithLogf(t.Logf))
 	defer bcancel()

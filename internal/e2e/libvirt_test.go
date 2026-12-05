@@ -194,6 +194,27 @@ func TestRealCherryOnLibvirtEndToEnd(t *testing.T) {
 	}
 	t.Log("setup: " + postJSON("/api/setup", `{"os":"`+lvOS+`","iso":"`+seedISO+`","ip":"`+lvHostIP+`"}`))
 
+	// The VM's machine type, as libvirt resolved and stored Cherry's 'q35':
+	// a concrete pc-q35-X.Y this QEMU does not call deprecated.
+	if x, err := virsh("dumpxml", domain); err != nil {
+		t.Fatalf("virsh dumpxml: %v", err)
+	} else if i := strings.Index(x, "machine='"); i < 0 {
+		t.Fatalf("no machine type in the domain XML")
+	} else {
+		machine := x[i+9 : i+9+strings.IndexByte(x[i+9:], '\'')]
+		help, _ := exec.Command("qemu-system-x86_64", "-machine", "help").Output()
+		var line string
+		for _, l := range strings.Split(string(help), "\n") {
+			if f := strings.Fields(l); len(f) > 0 && f[0] == machine {
+				line = l
+			}
+		}
+		if !strings.HasPrefix(machine, "pc-q35-") || line == "" || strings.Contains(line, "deprecated") {
+			t.Fatalf("machine type %q: %q", machine, line)
+		}
+		t.Logf("libvirt stored machine type %s", machine)
+	}
+
 	// ---- 2. "Install the OS": Debian's generic image onto Cherry's disk ----
 	// Cherry's Stop is for sample runs; the OS install is the analyst's own
 	// business, so the VM is powered off from outside, like shutting it down.
@@ -240,8 +261,7 @@ func TestRealCherryOnLibvirtEndToEnd(t *testing.T) {
 	waitForLong(t, 8*time.Minute, "the installed agent to reach Cherry", func() bool { getState(); return state.LastSeen != nil }, diag)
 
 	// ---- 4. Log in on the VM screen, then Save snapshot ----
-	actx, acancel := chromedp.NewExecAllocator(t.Context(), append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))...)
+	actx, acancel := chromedp.NewExecAllocator(t.Context(), browserOpts(t, browser)...)
 	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx, chromedp.WithLogf(t.Logf))
 	defer bcancel()

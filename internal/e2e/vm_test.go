@@ -5,7 +5,8 @@
 // API, then log in on the VM's screen and start the sample by typing into
 // the Screen tab (#15) in a real Chromium. The cards must come back from the
 // guest's real /proc, TCP table, autostart files and file scanner. A URL run
-// (#19) follows. Twice: the agent installed by the install command the UI
+// (#19) follows, opened by the agent in the guest user's default browser (a
+// stand-in that records the URL, behind the real xdg-open). Twice: the agent installed by the install command the UI
 // shows, and by the .deb package (#14, `sudo apt install ./...deb`).
 //
 // What is not real: libvirt. Cherry's VM manager (revert snapshot, start,
@@ -35,10 +36,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"mime/multipart"
 	"net"
@@ -81,6 +84,9 @@ const (
 	// gateway is what lets the .deb's "-host auto" find it, as on a real
 	// Cherry network. Other ports on it reach the host's 127.0.0.1.
 	vmHostIP = "10.0.2.100"
+	// openedURLFile is where the guest's stand-in browser writes the URL it
+	// was opened with (/tmp is a watched folder: agent FileRoots).
+	openedURLFile = "/tmp/cherry-opened-url"
 	// The sample's C2, relayed to a host listener. Not on vmHostIP: the
 	// agent leaves connections to the Cherry host out (its own traffic).
 	vmC2IP, vmC2Port = "10.0.2.200", 4444
@@ -110,6 +116,20 @@ func vmImage(t *testing.T) string { return cachedImage(t, vmImageName, vmImageSH
 // cachedImage returns the cached, verified image name from the pinned
 // Debian build, downloading it once.
 func cachedImage(t *testing.T, name, sum string) string {
+	return cachedDownload(t, vmImageDir+name, name, sum, sha512.New)
+}
+
+// xdgUtilsDeb is Debian trixie's xdg-utils (no Depends), pinned: the guest
+// gets it with dpkg -i, as an apt update over QEMU's user network takes
+// minutes and ties the test to the mirrors' state.
+func xdgUtilsDeb(t *testing.T) string {
+	return cachedDownload(t, "https://deb.debian.org/debian/pool/main/x/xdg-utils/xdg-utils_1.2.1-2_all.deb",
+		"xdg-utils_1.2.1-2_all.deb", "01dd31db093f1e810824519200112ec3fd447ba0341f7213244525eaa289355e", sha256.New)
+}
+
+// cachedDownload returns the cached file name, verified against sum (hex of
+// newHash), downloading it from url once.
+func cachedDownload(t *testing.T, url, name, sum string, newHash func() hash.Hash) string {
 	dir := os.Getenv("XDG_CACHE_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
@@ -123,12 +143,12 @@ func cachedImage(t *testing.T, name, sum string) string {
 			return err
 		}
 		defer f.Close()
-		h := sha512.New()
+		h := newHash()
 		if _, err := io.Copy(h, f); err != nil {
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-			return fmt.Errorf("%s: SHA-512 %s, want %s", p, got, sum)
+			return fmt.Errorf("%s: checksum %s, want %s", p, got, sum)
 		}
 		return nil
 	}
@@ -136,7 +156,6 @@ func cachedImage(t *testing.T, name, sum string) string {
 		return img
 	}
 	os.MkdirAll(dir, 0o755)
-	url := vmImageDir + name
 	t.Logf("downloading %s (once)", url)
 	res, err := http.Get(url)
 	if err != nil {
@@ -291,10 +310,14 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 	}
 	// The agent's journal goes to the serial console, which failures print.
 	runcmd := func(seedPort int) string {
-		b, _ := json.Marshal([][]string{{"su", "-", vmUser, "-c", strings.ReplaceAll(install, "SEEDPORT", strconv.Itoa(seedPort))},
+		seedURL := "http://" + vmHostIP + ":" + strconv.Itoa(seedPort)
+		b, _ := json.Marshal([][]string{
+			{"sh", "-c", "(curl -fsSo /tmp/xdg-utils.deb " + seedURL + "/xdg-utils.deb || wget -qO /tmp/xdg-utils.deb " + seedURL + "/xdg-utils.deb) && dpkg -i /tmp/xdg-utils.deb"},
+			{"su", "-", vmUser, "-c", strings.ReplaceAll(install, "SEEDPORT", strconv.Itoa(seedPort))},
 			{"sh", "-c", "nohup journalctl -f -u cherry-agent -o short-monotonic > /dev/ttyS0 2>&1 &"}})
 		return string(b)
 	}
+	xdgDeb := xdgUtilsDeb(t)
 	var userData string
 	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch strings.TrimPrefix(r.URL.Path, "/") {
@@ -302,6 +325,8 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 			io.WriteString(w, userData)
 		case "agent.deb":
 			w.Write(deb)
+		case "xdg-utils.deb":
+			http.ServeFile(w, r, xdgDeb)
 		case "meta-data":
 			io.WriteString(w, "instance-id: cherry-e2e\nlocal-hostname: cherry-e2e\n")
 		case "vendor-data", "network-config":
@@ -312,7 +337,27 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 	}))
 	defer seed.Close()
 	seedPort := seed.Listener.Addr().(*net.TCPAddr).Port
-	userData = "#cloud-config\npassword: " + vmPassword + "\nchpasswd: {expire: false}\nruncmd: " + runcmd(seedPort) + "\n"
+	// cloud-config is YAML, and JSON is YAML: built as JSON, nothing to escape.
+	// The guest gets xdg-utils (dpkg -i, before the install step) and a
+	// stand-in default web browser (the image
+	// has none) that writes the URL it is given to openedURLFile, so a URL
+	// run proves the agent's real launch path: xdg-open as the logged-in
+	// user, inside their session (agent openBrowserLinux, desktopEnv).
+	var cmds any
+	json.Unmarshal([]byte(runcmd(seedPort)), &cmds)
+	cc, _ := json.Marshal(map[string]any{
+		"password": vmPassword, "chpasswd": map[string]any{"expire": false},
+		"write_files": []map[string]string{
+			{"path": "/usr/local/bin/cherry-test-browser", "permissions": "0755",
+				"content": "#!/bin/sh\nprintf '%s\\n' \"$1\" > " + openedURLFile + "\n"},
+			{"path": "/usr/share/applications/cherry-test-browser.desktop", "content": "[Desktop Entry]\nType=Application\n" +
+				"Name=Cherry test browser\nExec=/usr/local/bin/cherry-test-browser %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n"},
+			{"path": "/etc/xdg/mimeapps.list", "content": "[Default Applications]\n" +
+				"x-scheme-handler/http=cherry-test-browser.desktop\nx-scheme-handler/https=cherry-test-browser.desktop\n"},
+		},
+		"runcmd": cmds,
+	})
+	userData = "#cloud-config\n" + string(cc) + "\n"
 
 	// ---- the VM ----
 	disk := filepath.Join(work, "guest.qcow2")
@@ -375,8 +420,7 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 	// user's session (agent linuxTreeRoot), so before a login there is none.
 	// Only unshifted characters: the page sends what the browser reports,
 	// and chromedp types without pressing Shift.
-	actx, acancel := chromedp.NewExecAllocator(ctx, append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(browser), chromedp.UserDataDir(t.TempDir()), chromedp.WindowSize(1400, 1000))...)
+	actx, acancel := chromedp.NewExecAllocator(ctx, browserOpts(t, browser)...)
 	defer acancel()
 	bctx, bcancel := chromedp.NewContext(actx, chromedp.WithLogf(t.Logf))
 	defer bcancel()
@@ -493,8 +537,9 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 		len(v.Proc), len(v.Reg), len(v.File), len(v.Net), v.Verdict.Level)
 	must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"linux-deb"}`)))
 
-	// ---- a URL run (#19): the cloud image has no browser, so the agent
-	// leaves only the shortcut, which the file scanner reports. ----
+	// ---- a URL run (#19): the agent leaves the shortcut and opens the URL
+	// in the user's default browser, the stand-in that writes openedURLFile;
+	// the file scanner reports both. ----
 	var mp2 bytes.Buffer
 	mw2 := multipart.NewWriter(&mp2)
 	mw2.WriteField("os", "linux-deb")
@@ -504,7 +549,7 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 	var run2 struct{ Session string }
 	decode(t, must(http.Post(uiSrv.URL+"/api/run", mw2.FormDataContentType(), &mp2)), &run2)
 	shortcut := "/home/" + vmUser + "/Desktop/temp/submitted-url.desktop"
-	waitForLong(t, 60*time.Second, "the URL run's shortcut", func() bool {
+	waitForLong(t, 60*time.Second, "the URL run's shortcut and the URL opened in the default browser", func() bool {
 		r, err := http.Get(uiSrv.URL + "/api/sessions/" + run2.Session + "/view")
 		if err != nil {
 			return false
@@ -515,7 +560,9 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 			return false
 		}
 		c := find(v2.File, func(c analysis.Card) bool { return field(c, "Path") == shortcut && c.Download != "" })
-		return c != nil && strings.Contains(body(t, uiSrv.URL+"/api/sessions/"+run2.Session+"/drops/"+c.Download), "URL=https://phish.example/login\n")
+		o := find(v2.File, func(c analysis.Card) bool { return field(c, "Path") == openedURLFile && c.Download != "" })
+		return c != nil && strings.Contains(body(t, uiSrv.URL+"/api/sessions/"+run2.Session+"/drops/"+c.Download), "URL=https://phish.example/login\n") &&
+			o != nil && body(t, uiSrv.URL+"/api/sessions/"+run2.Session+"/drops/"+o.Download) == "https://phish.example/login\n"
 	}, tail)
 	must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"linux-deb"}`)))
 }

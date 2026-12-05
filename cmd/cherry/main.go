@@ -89,7 +89,7 @@ func run(root string) error {
 
 	guest := &guestapi.Server{
 		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(),
-		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, Logf: log.Printf,
+		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir, Logf: log.Printf,
 	}
 	// Only record while a session runs: installs and idle guests also
 	// browse and resolve (Windows Update), and that noise belongs to no session.

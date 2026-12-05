@@ -64,7 +64,7 @@ func TestLinuxGuestRealAgentEndToEnd(t *testing.T) {
 	uiSrv := httptest.NewServer(ui)
 	defer uiSrv.Close()
 	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(),
-		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand}).Handler())
+		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
 	defer guestSrv.Close()
 
 	// The bootstrap a Linux guest is told to run fetches the Linux agent.
@@ -81,8 +81,9 @@ func TestLinuxGuestRealAgentEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	ag, err := agent.New(agent.Config{BaseURL: guestSrv.URL, Dest: dest, Sources: agent.LinuxSources(fsRoot), Logf: t.Logf,
+		Files:    []agent.FileRoot{{Dir: fsRoot, Depth: 4}}, // #18: the real scanner over the stand-in "/"
 		PollIdle: 100 * time.Millisecond, PollActive: 200 * time.Millisecond,
-		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond})
+		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond, FileEvery: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,8 @@ func TestLinuxGuestRealAgentEndToEnd(t *testing.T) {
 			}
 		}
 	}()
-	waitFor(t, 15*time.Second, "proc, autostart and network cards", func() bool {
+	cronFile := filepath.Join(fsRoot, "etc", "cron.d", "updater")
+	waitFor(t, 15*time.Second, "proc, autostart, file and network cards", func() bool {
 		r, err := http.Get(viewURL)
 		if err != nil {
 			return false
@@ -194,8 +196,22 @@ func TestLinuxGuestRealAgentEndToEnd(t *testing.T) {
 		}
 		return has(v.Proc, func(c analysis.Card) bool { return strings.Contains(c.Summary, marker) }) &&
 			has(v.Reg, func(c analysis.Card) bool { return field(c, "File") == "/etc/cron.d/updater" }) &&
-			has(v.Net, func(c analysis.Card) bool { return strings.Contains(c.Summary, "RemotePort: "+itoa(c2Port)) })
+			has(v.Net, func(c analysis.Card) bool { return strings.Contains(c.Summary, "RemotePort: "+itoa(c2Port)) }) &&
+			has(v.File, func(c analysis.Card) bool { return field(c, "Path") == cronFile && c.Download != "" })
 	})
+	// The dropped cron file downloads byte-exact, tagged as cron persistence.
+	for _, c := range v.File {
+		if field(c, "Path") != cronFile {
+			continue
+		}
+		if len(c.Tags) == 0 || c.Tags[0].ID != "T1053.003" {
+			t.Errorf("cron file card tags: %+v", c.Tags)
+		}
+		got := body(t, uiSrv.URL+"/api/sessions/"+run.Session+"/drops/"+c.Download)
+		if want, _ := os.ReadFile(cronFile); got != string(want) || !strings.Contains(got, "203.0.113.7") {
+			t.Errorf("downloaded %q, file has %q", got, want)
+		}
+	}
 	for _, c := range v.Reg {
 		if field(c, "File") == "/etc/cron.d/updater" && (c.Title != "Autostart file written" || !strings.Contains(field(c, "Content"), "203.0.113.7")) {
 			t.Errorf("autostart card: %+v", c)

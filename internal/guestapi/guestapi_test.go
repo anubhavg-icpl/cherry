@@ -17,7 +17,8 @@ func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
 	dir := t.TempDir()
 	st := session.NewStore(filepath.Join(dir, "sessions"))
 	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"),
-		CACert: []byte{0x30, 0x82}, InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip }}
+		CACert: []byte{0x30, 0x82}, InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip },
+		DropsDir: func(id string) string { return filepath.Join(dir, "drops", id) }}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, dir

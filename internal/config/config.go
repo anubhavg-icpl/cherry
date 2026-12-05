@@ -71,7 +71,8 @@ func (c Config) p(parts ...string) string {
 
 func (c Config) SessionsDir() string             { return c.p("db", "sessions") }
 func (c Config) ScreenshotsDir(id string) string { return c.p("db", "sessions", "screenshots", id) }
-func (c Config) CurrentZip() string              { return c.p("db", "current.zip") } // sample served to the guest at /download
+func (c Config) DropsDir(id string) string       { return c.p("db", "sessions", "drops", id) } // guest-uploaded files by SHA-256 (#18)
+func (c Config) CurrentZip() string              { return c.p("db", "current.zip") }           // sample served to the guest at /download
 func (c Config) GeoDB() string                   { return c.p("db", "GeoLite2-Country.mmdb") }
 func (c Config) Countries() string               { return c.p("db", "countries.json") }
 func (c Config) MsftCSV() string                 { return c.p("db", "msft-public-ips.csv") }

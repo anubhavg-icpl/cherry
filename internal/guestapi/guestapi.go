@@ -10,6 +10,8 @@
 //	GET  /ca.cer           DER root CA of the host MITM proxy, for certutil -addstore root
 //	POST /api/post/<type>  keepalive; body is one JSON value, appended as an event; reply "Data received".
 //	                       Outside an active session: 409, nothing stored.
+//	POST /api/drop         raw bytes of a file the guest saw appear (drop.go), guest path in
+//	                       X-Cherry-Path (path-escaped); stored by SHA-256, recorded as a "drop" event.
 //
 // Host IP: taken from the local address the guest connected to, i.e. the
 // bridge IP. That is the address the guest can reach, so no shared "srv_ip"
@@ -24,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/anubhavg-icpl/cherry/internal/session"
 )
@@ -39,7 +42,10 @@ type Server struct {
 	SampleZip      string                             // path to db/current.zip
 	CACert         []byte                             // DER; nil disables /ca.cer
 	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
+	DropsDir       func(session string) string        // config.DropsDir; nil refuses drops
 	Logf           func(string, ...any)
+
+	dropMu sync.Mutex // one drop at a time: the per-session caps are check-then-write
 }
 
 func (s *Server) Handler() http.Handler {
@@ -53,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /install", s.instCmd)
 	mux.HandleFunc("GET /ca.cer", s.ca)
 	mux.HandleFunc("POST /api/post/{typ}", s.post)
+	mux.HandleFunc("POST /api/drop", s.drop)
 	// Prefix routes: the guest protocol has always matched these with startswith, so
 	// keep accepting query strings or suffixes after them.
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

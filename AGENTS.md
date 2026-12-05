@@ -17,6 +17,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
 | Browser e2e | `just e2e` (needs Chromium/Chrome; saves step screenshots) |
 | Real-VM e2e | `just e2e-vm` (QEMU/KVM + Chromium, no root; boots a pinned Debian cloud image, ~400 MB once, a few minutes) |
+| Whole-system e2e | `just e2e-libvirt` (real cherry + libvirtd + `sudo cherry firewall` + internet; changes the host while it runs, cleans up) |
 | CI | `.github/workflows/ci.yml` runs the gate + build on every push and PR |
 
 ## Layout

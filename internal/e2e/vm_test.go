@@ -72,7 +72,7 @@ const nfpmModule = "github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"
 const (
 	vmImageBuild  = "20261123-2671"
 	vmImageName   = "debian-13-genericcloud-amd64-" + vmImageBuild + ".qcow2"
-	vmImageURL    = "https://cloud.debian.org/images/cloud/trixie/" + vmImageBuild + "/" + vmImageName
+	vmImageDir    = "https://cloud.debian.org/images/cloud/trixie/" + vmImageBuild + "/"
 	vmImageSHA512 = "76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03"
 	vmUser        = "debian" // the image's default user (cloud-init)
 	vmPassword    = "cherry-e2e"
@@ -104,15 +104,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// vmImage returns the cached, verified guest image, downloading it once.
-func vmImage(t *testing.T) string {
+// vmImage is the genericcloud image (QEMU's virtio devices only).
+func vmImage(t *testing.T) string { return cachedImage(t, vmImageName, vmImageSHA512) }
+
+// cachedImage returns the cached, verified image name from the pinned
+// Debian build, downloading it once.
+func cachedImage(t *testing.T, name, sum string) string {
 	dir := os.Getenv("XDG_CACHE_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".cache")
 	}
 	dir = filepath.Join(dir, "cherry-e2e")
-	img := filepath.Join(dir, vmImageName)
+	img := filepath.Join(dir, name)
 	verify := func(p string) error {
 		f, err := os.Open(p)
 		if err != nil {
@@ -123,8 +127,8 @@ func vmImage(t *testing.T) string {
 		if _, err := io.Copy(h, f); err != nil {
 			return err
 		}
-		if got := hex.EncodeToString(h.Sum(nil)); got != vmImageSHA512 {
-			return fmt.Errorf("%s: SHA-512 %s, want %s", p, got, vmImageSHA512)
+		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+			return fmt.Errorf("%s: SHA-512 %s, want %s", p, got, sum)
 		}
 		return nil
 	}
@@ -132,8 +136,9 @@ func vmImage(t *testing.T) string {
 		return img
 	}
 	os.MkdirAll(dir, 0o755)
-	t.Logf("downloading %s (once)", vmImageURL)
-	res, err := http.Get(vmImageURL)
+	url := vmImageDir + name
+	t.Logf("downloading %s (once)", url)
+	res, err := http.Get(url)
 	if err != nil {
 		t.Fatalf("download guest image: %v", err)
 	}

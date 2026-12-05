@@ -23,6 +23,10 @@ All notable changes to Cherry. The format follows
   sample started by typing into the Screen tab, process, autostart, file and
   connection cards from the guest, then a URL run. The Screen tab is also
   tested against a real QEMU VNC server whenever QEMU and KVM are present.
+- `just e2e-libvirt`: the whole of Cherry for real on the system libvirtd
+  (network, domain, internal snapshot and revert, screenshots), with `sudo
+  cherry firewall` and the guest's DNS, HTTP and HTTPS captured on their way
+  to the internet; cleans up after itself.
 - Screen tab: the VM's display in the browser, with mouse and keyboard, over
   a same-origin WebSocket (/api/vnc) bridged to libvirt's VNC; no external
   viewer needed. The VM's VNC display now listens on 127.0.0.1 only (it has
@@ -62,6 +66,10 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- Screenshots were never recorded against a real libvirtd: go-libvirt fails
+  to decode the screenshot reply's MIME type after streaming the image, and
+  Cherry discarded the image with the error. The streamed image is now kept.
+  Found by `just e2e-libvirt`.
 - The guest agent started no new session when the analyst stopped a run and
   started the next within one poll interval (5 s): it never saw "no", kept the
   old session's collectors and fetched neither the new sample nor URL. It now

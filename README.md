@@ -70,6 +70,13 @@ The browser test needs Chromium or Chrome and skips without it. CI runs both on 
 libvirt or bridge (QEMU user networking); it downloads a pinned, checksummed Debian cloud
 image (~400 MB) once into `~/.cache/cherry-e2e` and takes a few minutes. Not in CI.
 
+`just e2e-libvirt` runs the whole of Cherry for real: the `cherry` binary on the system
+libvirtd, `sudo cherry firewall`, snapshot and revert, and the guest's DNS, HTTP and HTTPS
+captured on their way to the internet. It changes the machine while it runs (a libvirt VM
+and network, the `inet cherry` nftables table) and removes them afterwards. It needs the
+`libvirt` group, passwordless sudo, `xorriso`, internet access, Chromium, Cherry's ports
+free, and no existing `linux-deb_cherry` VM, which it refuses to touch.
+
 ## Acknowledgements
 
 Cherry began as a Go rewrite of a Python sandbox by Lyam Zambaz (BSD 3-Clause). Their notice, and the attributions for bundled data (MaxMind GeoLite2, Microsoft public IP ranges), are in [NOTICE](NOTICE).

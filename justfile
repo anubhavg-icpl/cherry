@@ -18,6 +18,14 @@ e2e dir="docs/screenshots/e2e":
 e2e-vm dir="docs/screenshots/e2e-vm":
     CHERRY_VM_E2E=1 CHERRY_E2E_ARTIFACTS={{dir}} go test -count=1 -timeout 20m -v -run 'RealLinuxVM|RealQEMU' ./internal/e2e/
 
+# The whole of Cherry for real (internal/e2e/libvirt_test.go): the cherry
+# binary on the system libvirtd, `sudo cherry firewall`, a Debian guest in the
+# VM Cherry defines, snapshot/revert, DNS + HTTP + HTTPS capture to the
+# internet. Changes this machine while it runs and cleans up after; needs the
+# libvirt group, passwordless sudo, xorriso and no existing linux-deb_cherry.
+e2e-libvirt dir="docs/screenshots/e2e-libvirt":
+    CHERRY_LIBVIRT_E2E=1 CHERRY_E2E_ARTIFACTS={{dir}} go test -count=1 -timeout 25m -v -run RealCherryOnLibvirt ./internal/e2e/
+
 # Host binary plus the guest agents it serves at /agent.exe and /agent-linux.
 # The Linux agent is static (CGO_ENABLED=0) so one binary runs on every
 # distribution of both families.

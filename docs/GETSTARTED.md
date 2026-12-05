@@ -9,8 +9,9 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
 
 - Go 1.27+ and git
 - KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
-- Optional: a VNC viewer on PATH as `vncviewer` (e.g. TigerVNC) for a live VM
-  window. Without it Cherry still records screenshots through libvirt.
+- Optional: a VNC viewer on PATH as `vncviewer` (e.g. TigerVNC) for a separate
+  VM window. Not needed: the UI's **Screen** tab shows the VM and takes your
+  mouse and keyboard.
 
 Debian/Ubuntu:
 
@@ -104,7 +105,8 @@ browser). Ctrl+C shuts everything down cleanly.
    "Installer ISO path".
 3. Keep the default "Host IP on the VM network" (192.168.222.1) or pick one inside the `-net` you gave
    `cherry firewall`. This is the host's address on the VM bridge.
-4. Click "Create VM". A VM window opens (if `vncviewer` is installed).
+4. Click "Create VM". Open the **Screen** tab to see and use the VM (a separate
+   VM window also opens if `vncviewer` is installed).
 
 Install Windows as usual (no product key needed; pick Pro). Do not reuse a
 password you use anywhere else. The guest gets its address by DHCP.
@@ -186,6 +188,13 @@ this needs `xdg-open` (package xdg-utils), present on desktop installs.
 
 ## Troubleshooting
 
+- **Screen tab says the VM is not running:** start the VM first. The VM's VNC
+  display (port 5901) listens on 127.0.0.1 only and has no password; the
+  Screen tab reaches it through Cherry. VMs created before this change listen
+  on all interfaces: run `virsh -c qemu:///system edit win10_cherry` (or
+  `win11_cherry`, `linux-deb_cherry`, `linux-rpm_cherry`), set
+  `listen='127.0.0.1'` on the `<graphics type='vnc'>` line, and save; it
+  applies from the next start.
 - **HTTPS certificate warnings in the VM:** the Cherry CA is not trusted. Re-run
   the install command as administrator. The CA lives on the host in
   `config/ca/` and is created on first start. If you delete it, re-run the

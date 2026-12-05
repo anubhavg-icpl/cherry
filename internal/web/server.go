@@ -56,7 +56,7 @@ type Classifier interface {
 	Classify(ctx context.Context, summary string) (malicious bool, explanation string, err error)
 }
 
-// Deps is everything New needs; all fields except Logf and Firewall are required.
+// Deps is everything New needs; all fields except Logf, Firewall and VNCAddr are required.
 type Deps struct {
 	Cfg            config.Config
 	Store          *session.Store
@@ -65,6 +65,9 @@ type Deps struct {
 	AI             Classifier
 	InstallCommand func(osName, hostIP string) string
 	Logf           func(string, ...any)
+	// VNCAddr is the VM's VNC display ("127.0.0.1:5901"), bridged to the
+	// page at /api/vnc (#15); "" disables the Screen tab's connection.
+	VNCAddr string
 	// Firewall reports why the capture firewall is not in place (nil error =
 	// in place). A sample never runs without it (#23); nil skips the check.
 	Firewall func() error
@@ -118,6 +121,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handleSetMeta)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("POST /api/ai", s.handleAI)
+	s.mux.HandleFunc("GET /api/vnc", s.handleVNC)
 	s.guarded = http.NewCrossOriginProtection().Handler(s.mux)
 	return s
 }

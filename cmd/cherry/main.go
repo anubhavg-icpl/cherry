@@ -112,7 +112,7 @@ func run(root string) error {
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
-		Firewall: fwCheck,
+		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
 	})
 	defer ui.Close()
 

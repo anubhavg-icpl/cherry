@@ -12,7 +12,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 |---|---|
 | Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
 | Linux agent .deb/.rpm | `just package [version]` → `dist/` (pinned nfpm via `go run`) |
-| Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional) |
+| Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional: the UI's Screen tab is the viewer) |
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
 | Browser e2e | `just e2e` (needs Chromium/Chrome; saves step screenshots) |
@@ -43,6 +43,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 
 ## Landmines
 
+- **`/api/vnc` is the sandbox's keyboard and mouse**: the VNC display has no
+  password and listens on 127.0.0.1 only (`vm/xmlgen.go`); the bridge's
+  same-origin check (`web/vnc.go`) is what stops other web pages driving it.
+  `TestVNCRefusesOtherOrigins` guards it.
 - **Host ↔ agent wire contract** (`internal/guestapi` doc comment): port 8000,
   `/currentsession` returning exactly `no`, and the event field names that
   `internal/analysis` reads. `TestPostedPayloadFieldNamesMatchHostAnalysis`

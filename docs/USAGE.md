@@ -24,6 +24,10 @@ The Run tab has two parts.
 Notes:
 - The snapshot is reverted when a run starts, not when you stop the VM.
 - Only one VM runs at a time.
+- The **Screen** tab is the VM's live display: click it to use the VM's mouse
+  and keyboard (every key, Tab included, goes to the VM until you click
+  outside it). "Ctrl+Alt+Del" sends that combination, which the browser
+  cannot. It connects when you open the tab; Connect/Disconnect toggles it.
 - Without the guest agent, Cherry still captures HTTP(S) and screenshots, but not processes, persistence or connections.
 
 The header always says what is happening: which VM is running and when the guest agent last checked in, or which session you are replaying.

@@ -2,7 +2,9 @@
 //
 // Invariants (wire contract with internal/firewall / the VNC viewer, see config):
 //   - VNC is pinned to config.VNCPort with autoport off; LaunchViewer and the
-//     web screenshot loop both assume it.
+//     web VNC bridge (#15) both assume it. It listens on 127.0.0.1 only: it
+//     has no password, so on 0.0.0.0 anyone on the LAN could watch and
+//     drive the sandbox. Remote analysts use the Cherry UI's Screen tab.
 //   - Networks attach to config.Bridge and are NAT; the DHCP pool is
 //     .2 .. broadcast-1 so the host keeps .1 (or whatever IP was chosen).
 //   - Every interpolated string goes through esc: ISO paths are user input.
@@ -62,7 +64,7 @@ var domainTmpl = template.Must(template.New("domain").Funcs(funcs).Parse(`<domai
       <model type='e1000e'/>
     </interface>
     <input type='tablet' bus='usb'/>
-    <graphics type='vnc' port='{{.VNCPort}}' listen='0.0.0.0' autoport='no' sharePolicy='ignore'/>
+    <graphics type='vnc' port='{{.VNCPort}}' listen='127.0.0.1' autoport='no' sharePolicy='ignore'/>
     <video><model type='virtio' vram='16384' heads='1'/></video>
     <memballoon model='virtio'/>
   </devices>

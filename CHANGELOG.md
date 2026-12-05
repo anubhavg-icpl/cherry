@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Screen tab: the VM's display in the browser, with mouse and keyboard, over
+  a same-origin WebSocket (/api/vnc) bridged to libvirt's VNC; no external
+  viewer needed. The VM's VNC display now listens on 127.0.0.1 only (it has
+  no password); VMs created earlier keep 0.0.0.0 until edited (see
+  GETSTARTED, Troubleshooting) (#15).
 - URL runs: enter a URL instead of choosing a .zip; the guest agent opens it
   in the logged-in user's default browser (and leaves a shortcut in
   Desktop/temp), after its baseline so the browser is recorded. Only plain

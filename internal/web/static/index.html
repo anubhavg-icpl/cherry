@@ -14,7 +14,7 @@
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
   #exp-json #exp-html #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
-  [data-tab=run|activity|tree] are driven by browser_test.go.
+  [data-tab=run|activity|tree|screen] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
   "sample" or "url" (the server streams).
 
@@ -76,6 +76,9 @@ body { font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; backg
 .tabs { display:flex; gap:2px; padding:0 clamp(12px,3vw,28px); background:var(--panel); border-bottom:1px solid var(--line); overflow-x:auto; }
 .tabs button { border:0; background:none; color:var(--mute); font:inherit; font-weight:600; padding:12px 14px; min-height:44px; cursor:pointer; border-bottom:3px solid transparent; display:flex; gap:8px; align-items:center; white-space:nowrap; }
 .tabs button[aria-selected=true] { color:var(--ink); border-bottom-color:var(--cherry); }
+.screen-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+#vnc { display:block; max-width:100%; height:auto; background:#000; border:1px solid var(--line); outline:none; cursor:default; }
+#vnc:focus-visible { outline:3px solid var(--cherry); outline-offset:2px; }
 .tabs .count { font-size:12px; background:var(--sunk); color:var(--mute); border-radius:99px; padding:1px 8px; }
 main { padding:clamp(14px,3vw,28px); max-width:1500px; margin:0 auto; }
 [role=tabpanel][hidden] { display:none; }
@@ -214,6 +217,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <button role="tab" id="t-run" data-tab="run" aria-controls="tab-run" aria-selected="true">Run</button>
   <button role="tab" id="t-activity" data-tab="activity" aria-controls="tab-activity" aria-selected="false" tabindex="-1">Activity <span class="count" id="c-all">0</span></button>
   <button role="tab" id="t-tree" data-tab="tree" aria-controls="tab-tree" aria-selected="false" tabindex="-1">Process tree</button>
+  <button role="tab" id="t-screen" data-tab="screen" aria-controls="tab-screen" aria-selected="false" tabindex="-1">Screen</button>
 </nav>
 <main>
   <section role="tabpanel" id="tab-run" aria-labelledby="t-run">
@@ -311,6 +315,15 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <section role="tabpanel" id="tab-tree" aria-labelledby="t-tree" hidden>
     <div class="tree" id="tree"></div>
   </section>
+  <section role="tabpanel" id="tab-screen" aria-labelledby="t-screen" hidden>
+    <div class="screen-bar">
+      <button class="btn small" id="vnc-connect">Connect</button>
+      <button class="btn small" id="vnc-cad" disabled title="Send Ctrl+Alt+Del to the VM">Ctrl+Alt+Del</button>
+      <span id="vnc-status" role="status">Not connected.</span>
+    </div>
+    <p class="hint">Click the screen to use the VM's mouse and keyboard. While the screen has focus every key goes to the VM, Tab included: click outside it to get the keyboard back.</p>
+    <canvas id="vnc" width="800" height="600" tabindex="0" aria-label="VM screen. Keyboard and mouse input go to the VM while focused."></canvas>
+  </section>
 </main>
 <div id="modal">
   <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -346,6 +359,7 @@ function selectTab(b, focus) {
     $(t.getAttribute("aria-controls")).hidden = !on;
   }
   if (focus) b.focus();
+  if (b.dataset.tab === "screen" && !vnc.ws) vncConnect();
 }
 tabs.forEach((b, i) => {
   b.onclick = () => selectTab(b);
@@ -354,6 +368,159 @@ tabs.forEach((b, i) => {
     if (d) { e.preventDefault(); selectTab(tabs[(i + d + tabs.length) % tabs.length], true); }
   };
 });
+
+// === VNC VIEWER (#15) ===
+// A minimal RFB 3.8 client (RFC 6143) over /api/vnc, which relays bytes to
+// the VM's loopback-only, passwordless VNC display (internal/web/vnc.go).
+// Supports security type None, encodings Raw, CopyRect and DesktopSize
+// (QEMU sends nothing else when only these are offered), and pointer and
+// key events. Pixels go to the canvas via ImageData only; nothing from the
+// guest reaches the DOM as markup (the desktop name is shown via textContent).
+const vnc = { ws: null, buf: new Uint8Array(0), st: "", rects: 0, w: 0, h: 0, buttons: 0 };
+const cv = $("vnc"), cx = cv.getContext("2d");
+function vncSay(t) { $("vnc-status").textContent = t; }
+function vncSend(bytes) { if (vnc.ws && vnc.ws.readyState === 1) vnc.ws.send(new Uint8Array(bytes)); }
+function u16(n) { return [(n >> 8) & 255, n & 255]; }
+function u32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function vncUpdate(incremental) { vncSend([3, incremental ? 1 : 0, ...u16(0), ...u16(0), ...u16(vnc.w), ...u16(vnc.h)]); }
+function vncConnect() {
+  if (vnc.ws) return;
+  vncSay("Connecting…");
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/vnc");
+  ws.binaryType = "arraybuffer";
+  Object.assign(vnc, { ws, buf: new Uint8Array(0), st: "version", rects: 0 });
+  $("vnc-connect").textContent = "Disconnect";
+  ws.onmessage = e => {
+    const add = new Uint8Array(e.data), b = new Uint8Array(vnc.buf.length + add.length);
+    b.set(vnc.buf); b.set(add, vnc.buf.length); vnc.buf = b;
+    try { while (vncStep()) {} } catch (err) { vncFail(err.message); }
+  };
+  ws.onclose = () => {
+    if (vnc.ws !== ws) return;
+    vnc.ws = null; $("vnc-connect").textContent = "Connect"; $("vnc-cad").disabled = true;
+    if (vnc.st !== "failed") vncSay(vnc.st === "msg" ? "Disconnected." : "Not connected: the VM is not running.");
+  };
+}
+function vncFail(why) { vnc.st = "failed"; vncSay("Not connected: " + why); if (vnc.ws) vnc.ws.close(); }
+function vncDisconnect() { if (vnc.ws) { vnc.st = "failed"; vncSay("Disconnected."); vnc.ws.close(); } }
+// vncStep consumes one protocol unit from vnc.buf; false = needs more bytes.
+function vncStep() {
+  const b = vnc.buf, dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const take = n => { vnc.buf = b.subarray(n); return true; };
+  switch (vnc.st) {
+  case "version":
+    if (b.length < 12) return false;
+    if (String.fromCharCode(...b.subarray(0, 4)) !== "RFB ") throw new Error("not a VNC server");
+    vncSend([..."RFB 003.008\n"].map(c => c.charCodeAt(0)));
+    vnc.st = "security"; return take(12);
+  case "security": {
+    if (b.length < 1) return false;
+    const n = b[0];
+    if (n === 0) throw new Error("the VNC server refused the connection");
+    if (b.length < 1 + n) return false;
+    if (![...b.subarray(1, 1 + n)].includes(1)) throw new Error("the VNC display wants a password; Cherry's VMs have none");
+    vncSend([1]); vnc.st = "secresult"; return take(1 + n);
+  }
+  case "secresult":
+    if (b.length < 4) return false;
+    if (dv.getUint32(0) !== 0) throw new Error("VNC security handshake failed");
+    vncSend([1]); vnc.st = "init"; return take(4);  // ClientInit: shared
+  case "init": {
+    if (b.length < 24) return false;
+    const nl = dv.getUint32(20);
+    if (b.length < 24 + nl) return false;
+    vncResize(dv.getUint16(0), dv.getUint16(2));
+    // 32bpp true colour, little-endian, red<<16 green<<8 blue: bytes B,G,R,X.
+    vncSend([0, 0, 0, 0, 32, 24, 0, 1, ...u16(255), ...u16(255), ...u16(255), 16, 8, 0, 0, 0, 0]);
+    vncSend([2, 0, ...u16(3), ...u32(0), ...u32(1), ...u32(-223)]);  // Raw, CopyRect, DesktopSize
+    vncUpdate(false);
+    vncSay("Connected: " + new TextDecoder().decode(b.subarray(24, 24 + nl)));
+    $("vnc-cad").disabled = false;
+    vnc.st = "msg"; return take(24 + nl);
+  }
+  case "msg":
+    if (b.length < 1) return false;
+    switch (b[0]) {
+    case 0: if (b.length < 4) return false; vnc.rects = dv.getUint16(2); vnc.st = "rect"; return take(4);
+    case 1: { if (b.length < 6) return false; const n = 6 + 6 * dv.getUint16(4); return b.length >= n && take(n); }
+    case 2: return take(1);
+    case 3: { if (b.length < 8) return false; const n = 8 + dv.getUint32(4); return b.length >= n && take(n); }
+    default: throw new Error("unknown VNC message " + b[0]);
+    }
+  case "rect": {
+    if (vnc.rects === 0) { vnc.st = "msg"; vncUpdate(true); return true; }
+    if (b.length < 12) return false;
+    const x = dv.getUint16(0), y = dv.getUint16(2), w = dv.getUint16(4), h = dv.getUint16(6), enc = dv.getInt32(8);
+    if (enc === 0) {
+      const n = w * h * 4;
+      if (b.length < 12 + n) return false;
+      if (w && h) {
+        const img = cx.createImageData(w, h), px = img.data, src = b.subarray(12, 12 + n);
+        for (let i = 0; i < n; i += 4) { px[i] = src[i + 2]; px[i + 1] = src[i + 1]; px[i + 2] = src[i]; px[i + 3] = 255; }
+        cx.putImageData(img, x, y);
+      }
+      vnc.rects--; return take(12 + n);
+    }
+    if (enc === 1) {
+      if (b.length < 16) return false;
+      if (w && h) cx.drawImage(cv, dv.getUint16(12), dv.getUint16(14), w, h, x, y, w, h);
+      vnc.rects--; return take(16);
+    }
+    if (enc === -223) { vncResize(w, h); vnc.rects--; return take(12); }
+    throw new Error("unsupported VNC encoding " + enc);
+  }
+  }
+  return false;
+}
+function vncResize(w, h) { vnc.w = w; vnc.h = h; cv.width = w; cv.height = h; }
+function vncPointer(e) {
+  if (vnc.st !== "msg") return;
+  const r = cv.getBoundingClientRect();
+  const x = Math.max(0, Math.min(vnc.w - 1, Math.round((e.clientX - r.left) * vnc.w / r.width)));
+  const y = Math.max(0, Math.min(vnc.h - 1, Math.round((e.clientY - r.top) * vnc.h / r.height)));
+  // DOM buttons: 1 left, 2 right, 4 middle; RFB mask: 1 left, 2 middle, 4 right.
+  const m = e.buttons;
+  vnc.buttons = (m & 1) | (m & 4 ? 2 : 0) | (m & 2 ? 4 : 0);
+  vncSend([5, vnc.buttons, ...u16(x), ...u16(y)]);
+  return [x, y];
+}
+cv.addEventListener("mousedown", e => { cv.focus(); e.preventDefault(); vncPointer(e); });
+cv.addEventListener("mouseup", e => { e.preventDefault(); vncPointer(e); });
+cv.addEventListener("mousemove", vncPointer);
+cv.addEventListener("contextmenu", e => e.preventDefault());
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const p = vncPointer(e); if (!p) return;
+  const bit = e.deltaY < 0 ? 8 : 16;  // buttons 4 (up) and 5 (down)
+  vncSend([5, vnc.buttons | bit, ...u16(p[0]), ...u16(p[1])]);
+  vncSend([5, vnc.buttons, ...u16(p[0]), ...u16(p[1])]);
+}, { passive: false });
+// X11 keysyms (RFC 6143 7.5.4) for the non-printing keys.
+const KEYSYM = { Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b, Delete: 0xffff, Home: 0xff50,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54, PageUp: 0xff55, PageDown: 0xff56,
+  End: 0xff57, Insert: 0xff63, ContextMenu: 0xff67, CapsLock: 0xffe5, Shift: 0xffe1, Control: 0xffe3,
+  Alt: 0xffe9, AltGraph: 0xfe03, Meta: 0xffeb, OS: 0xffeb };
+function keysym(e) {
+  if (KEYSYM[e.key]) return e.code === "ShiftRight" ? 0xffe2 : e.code === "ControlRight" ? 0xffe4 : KEYSYM[e.key];
+  const f = /^F([1-9]|1[0-2])$/.exec(e.key); if (f) return 0xffbd + Number(f[1]);
+  if ([...e.key].length !== 1) return 0;
+  const c = e.key.codePointAt(0);
+  return c < 0x100 ? c : 0x01000000 | c;  // Latin-1 keysyms equal the code point; others use the Unicode range
+}
+function vncKey(e, down) {
+  if (vnc.st !== "msg") return;
+  const k = keysym(e); if (!k) return;
+  e.preventDefault();  // Tab, F5, Ctrl+W... belong to the VM while the screen has focus
+  vncSend([4, down ? 1 : 0, 0, 0, ...u32(k)]);
+}
+cv.addEventListener("keydown", e => vncKey(e, true));
+cv.addEventListener("keyup", e => vncKey(e, false));
+$("vnc-connect").onclick = () => vnc.ws ? vncDisconnect() : vncConnect();
+$("vnc-cad").onclick = () => {
+  for (const k of [0xffe3, 0xffe9, 0xffff]) vncSend([4, 1, 0, 0, ...u32(k)]);
+  for (const k of [0xffff, 0xffe9, 0xffe3]) vncSend([4, 0, 0, 0, ...u32(k)]);
+  cv.focus();
+};
 
 // === DIALOG ===
 const modal = $("modal");

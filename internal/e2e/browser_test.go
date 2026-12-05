@@ -18,10 +18,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -159,8 +162,9 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	}))
 	defer llm.Close()
 	fvm := &pngVM{}
+	vncAddr, vncEvents := fakeRFB(t)
 	ui := web.New(web.Deps{Cfg: cfg, Store: store, VM: fvm, Builder: enr, AI: ai.New(llm.URL+"/v1", "m"),
-		InstallCommand: vm.InstallCommand, Logf: t.Logf})
+		InstallCommand: vm.InstallCommand, Logf: t.Logf, VNCAddr: vncAddr})
 	defer ui.Close()
 	uiSrv := httptest.NewServer(ui)
 	defer uiSrv.Close()
@@ -570,6 +574,36 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	}
 	if r := must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"win10"}`))); r.StatusCode != 200 {
 		t.Fatalf("stop URL run: %d", r.StatusCode)
+	}
+
+	// Step 12 (#15): the Screen tab shows the VM's display and drives it:
+	// the pixels drawn are the server's, a click is a left-button press at
+	// the clicked desktop pixel, typed keys arrive as X11 keysyms.
+	if err := chromedp.Do(bctx, tab("screen"),
+		waitJS(`document.getElementById("vnc-status").textContent === "Connected: cherry-test"`),
+		waitJS(`(() => { const d = document.getElementById("vnc").getContext("2d").getImageData(0, 0, 2, 1).data;
+			return d[0] === 255 && d[1] === 0 && d[4] === 0 && d[5] === 255; })()`),
+	); err != nil {
+		t.Fatalf("Screen tab: %v (%q)", err, text("vnc-status"))
+	}
+	if err := chromedp.Do(bctx, chromedp.Click(chromedp.ID("vnc")), chromedp.SendKeys(chromedp.ID("vnc"), "a\r")); err != nil {
+		t.Fatalf("input to the Screen tab: %v", err)
+	}
+	want := map[string]bool{"key 1 61": false, "key 0 61": false, "key 1 ff0d": false}
+	var pressed bool
+	for deadline := time.After(15 * time.Second); !pressed || slices.Contains(slices.Collect(maps.Values(want)), false); {
+		select {
+		case ev := <-vncEvents:
+			if _, ok := want[ev]; ok {
+				want[ev] = true
+			}
+			var m, x, y int
+			if n, _ := fmt.Sscanf(ev, "ptr %d %d %d", &m, &x, &y); n == 3 && m == 1 && x > 24 && x < 40 && y > 16 && y < 32 {
+				pressed = true
+			}
+		case <-deadline:
+			t.Fatalf("VNC input: left press at the centre %v, keys %v", pressed, want)
+		}
 	}
 
 	dialogMu.Lock()

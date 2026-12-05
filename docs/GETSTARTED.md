@@ -9,6 +9,12 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
 
 - Go 1.27+ and git
 - KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
+- Optional: Suricata (`suricata` on PATH; 7 or newer, built from the
+  signed release tarball at https://suricata.io/download/ if your distro's
+  is old) to check every run's capture with IDS rules. Put `.rules` files
+  (any folders) in `rules/suricata/` in the Cherry folder, e.g. Emerging
+  Threats Open from https://rules.emergingthreats.net/open/, and restart
+  Cherry. Its stock `suricata.yaml` is used as is: keep `eve-log` enabled.
 - Optional: YARA-X's `yr` on PATH (a single static binary from
   https://github.com/VirusTotal/yara-x/releases; check its sha256 against
   the release), to scan every dropped file with your YARA rules. Put the

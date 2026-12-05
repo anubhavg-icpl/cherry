@@ -26,6 +26,7 @@ type machines interface {
 	HostIP(osName string) string
 	LaunchViewer() error
 	GuestNets() []netip.Prefix
+	Iface(osName string) (string, error)
 	Close() error
 }
 
@@ -46,4 +47,5 @@ func (o offlineVM) Screenshot(string) ([]byte, error)            { return nil, o
 func (o offlineVM) HostIP(string) string                         { return "" }
 func (o offlineVM) LaunchViewer() error                          { return o.fail() }
 func (o offlineVM) GuestNets() []netip.Prefix                    { return nil }
+func (o offlineVM) Iface(string) (string, error)                 { return "", o.err }
 func (o offlineVM) Close() error                                 { return nil }

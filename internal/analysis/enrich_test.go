@@ -362,3 +362,35 @@ func TestYaraMatchesMarkTheFileAndRaiseTheVerdict(t *testing.T) {
 		t.Fatalf("before the scan: %+v %+v", b.File[0], b.Verdict)
 	}
 }
+
+// #30: Suricata alerts, recorded after the run, are placed at their packet
+// time (lane order, replay, duration) and weigh by severity: a severity-1
+// rule alone is malicious, a policy (severity 3) one is not even suspicious.
+func TestIDSAlertsArePlacedAtTheirPacketTime(t *testing.T) {
+	evs := []session.Event{
+		ev(1000, "proc", `[{"Pid":10,"Name":"sh"}]`),
+		ev(9000, "proc", `[{"Pid":11,"Name":"curl"}]`),
+		ev(60000, "ids", `{"Alerts":[
+			{"TS":3000,"SID":2,"Signature":"ET POLICY curl UA","Category":"Potential Corporate Privacy Violation","Severity":3,"Proto":"TCP","AppProto":"http","Src":"192.168.222.10:40000","Dst":"203.0.113.8:80"},
+			{"TS":7000,"SID":1,"Signature":"ET MALWARE Loader CnC Checkin","Category":"A Network Trojan was detected","Severity":1,"Proto":"TCP","AppProto":"http","Src":"192.168.222.10:40001","Dst":"203.0.113.8:80","Host":"gate.example","URL":"/gate.php"},
+			{"TS":7500,"SID":1,"Signature":"ET MALWARE Loader CnC Checkin","Severity":1}]}`),
+	}
+	v := enricher(t).Build(evs, 0)
+	if v.Duration != 8 {
+		t.Fatalf("duration stretched by the post-run event: %d", v.Duration)
+	}
+	if len(v.IDS) != 3 || v.IDS[0].At != 6 || v.IDS[1].At != 6 || v.IDS[2].At != 2 || v.IDS[1].Title != "ET MALWARE Loader CnC Checkin" {
+		t.Fatalf("lane: %+v", v.IDS)
+	}
+	if f := v.IDS[1].Fields[2].Value; f != "192.168.222.10:40001 → gate.example (203.0.113.8:80)" {
+		t.Fatalf("flow: %q", f)
+	}
+	if v.Verdict.Level != "malicious" || v.Verdict.Score != scoreMalicious+1 ||
+		!strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "Suricata ET MALWARE Loader CnC Checkin (sid 1, severity 1)") {
+		t.Fatalf("verdict: %+v", v.Verdict)
+	}
+	early := enricher(t).Build(evs, 5000)
+	if len(early.IDS) != 1 || early.IDS[0].Title != "ET POLICY curl UA" || early.Verdict.Level != "none" {
+		t.Fatalf("replay to 5 s: %+v %+v", early.IDS, early.Verdict)
+	}
+}

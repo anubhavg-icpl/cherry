@@ -109,6 +109,12 @@ func TestRealCherryOnLibvirtEndToEnd(t *testing.T) {
 		os.MkdirAll(filepath.Join(root, "db"), 0o755)
 		os.WriteFile(filepath.Join(root, "db", f), b, 0o644)
 	}
+	// #30: an analyst's Suricata rule for the sample's plain-HTTP request,
+	// checked over the run's capture when it ends (needs suricata on PATH).
+	_, suriErr := exec.LookPath("suricata")
+	os.MkdirAll(filepath.Join(root, "rules", "suricata", "local"), 0o755)
+	os.WriteFile(filepath.Join(root, "rules", "suricata", "local", "cherry.rules"), []byte(
+		`alert http any any -> any any (msg:"CHERRY E2E sample check-in"; flow:to_server; http.uri; content:"/cherry-http"; classtype:trojan-activity; sid:9003001; rev:1;)`+"\n"), 0o644)
 	// #31: an analyst's YARA rule, for the TeamPCP dropper the sample drops.
 	// Cherry compiles rules/yara at startup when YARA-X's yr is on PATH.
 	_, yrErr := exec.LookPath("yr")
@@ -554,6 +560,31 @@ subprocess.Popen([pglog_path], start_new_session=True)
 			return r.StatusCode == 200 && bytes.Contains(pc, []byte("/cherry-http"))
 		}, func() string { return fmt.Sprintf("%d bytes\n%s", len(pc), diag()) })
 		t.Logf("PCAP: %d bytes", len(pc))
+		if artifacts != "" {
+			os.WriteFile(filepath.Join(artifacts, "run.pcapng"), pc, 0o644)
+		}
+		// #30: Suricata over that capture, once it is closed; the Activity
+		// tab keeps reloading the finished run, so the card appears there.
+		if suriErr == nil {
+			var alerts []analysis.Card
+			waitForLong(t, 2*time.Minute, "the Suricata alert on the capture", func() bool {
+				r, err := http.Get(lvUI + "/api/sessions/" + run.Session + "/view")
+				if err != nil {
+					return false
+				}
+				defer r.Body.Close()
+				var v analysis.View
+				if json.NewDecoder(r.Body).Decode(&v) != nil {
+					return false
+				}
+				alerts = v.IDS
+				return has(v.IDS, func(c analysis.Card) bool { return c.Title == "CHERRY E2E sample check-in" }) != nil &&
+					strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "Suricata CHERRY E2E sample check-in (sid 9003001, severity 1)")
+			}, func() string { return fmt.Sprintf("IDS cards %+v\n%s", alerts, diag()) })
+			ui("Activity tab: the Suricata alert", tab("activity"), chromedp.WaitVisible(chromedp.CSS(`#row-ids .card`)))
+			time.Sleep(2 * pace)
+			ui("back to the Run tab", tab("run"))
+		}
 	}
 
 	// ---- 6. The same, offline (#34): fake internet, nothing leaves ----

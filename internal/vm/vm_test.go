@@ -387,3 +387,17 @@ func TestOfflineRunRefusesAVMWithoutTheFilter(t *testing.T) {
 		t.Error("an old VM was left running after refusing an offline run")
 	}
 }
+
+// #30: capture follows the running VM's own interface, read from its live
+// definition; a VM without one (stopped) is an error, not the bridge.
+func TestIfaceIsTheRunningVMsTap(t *testing.T) {
+	m, f, _ := setup(t)
+	f.xml[vmName("ubuntu")] = `<domain type='kvm'><name>x</name><devices><disk/><interface type='network'><source network='ubuntu_net'/><target dev='vnet7'/><filterref filter='f'/></interface></devices></domain>`
+	if got, err := m.Iface("ubuntu"); got != "vnet7" || err != nil {
+		t.Fatalf("%q %v", got, err)
+	}
+	f.xml[vmName("ubuntu")] = `<domain><devices><interface type='network'><source network='ubuntu_net'/></interface></devices></domain>`
+	if got, err := m.Iface("ubuntu"); err == nil {
+		t.Fatalf("stopped VM: %q", got)
+	}
+}

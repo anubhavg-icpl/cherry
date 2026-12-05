@@ -14,6 +14,7 @@
 package vm
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -311,6 +312,36 @@ func (m *Manager) Run(osName string, offline bool) error {
 		}
 	}
 	return m.startIfInactive(osName)
+}
+
+// Iface names the running VM's network interface on the host (libvirt's
+// <target dev='vnetN'/>, assigned at start). Packet capture uses it, not
+// the bridge (#30): with br_netfilter loaded, the host's redirect to the
+// proxy is applied inside the bridge, so on cherry0 a guest's request
+// shows the proxy as destination while the reply comes from the real
+// server, and no stream pairs up. On the VM's own interface both
+// directions carry the guest's original addresses.
+func (m *Manager) Iface(osName string) (string, error) {
+	x, err := m.b.domainXML(vmName(osName))
+	if err != nil {
+		return "", err
+	}
+	var d struct {
+		Ifaces []struct {
+			Target struct {
+				Dev string `xml:"dev,attr"`
+			} `xml:"target"`
+		} `xml:"devices>interface"`
+	}
+	if err := xml.Unmarshal([]byte(x), &d); err != nil {
+		return "", err
+	}
+	for _, i := range d.Ifaces {
+		if i.Target.Dev != "" {
+			return i.Target.Dev, nil
+		}
+	}
+	return "", fmt.Errorf("VM %s has no host interface (not running?)", vmName(osName))
 }
 
 // Stop hard-powers-off the VM; an already-stopped VM is not an error.

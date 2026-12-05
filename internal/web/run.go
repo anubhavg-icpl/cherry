@@ -126,8 +126,13 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		go func() {
 			defer s.loops.Done()
-			if err := s.d.PCAP(ctx, filepath.Join(s.d.Cfg.PCAPDir(id), pcapName)); err != nil {
+			path := filepath.Join(s.d.Cfg.PCAPDir(id), pcapName)
+			if err := s.d.PCAP(ctx, osName, path); err != nil {
 				s.d.Logf("web: packet capture: %v", err)
+				return
+			}
+			if s.d.AfterPCAP != nil {
+				s.d.AfterPCAP(s.life, id, path)
 			}
 		}()
 	}

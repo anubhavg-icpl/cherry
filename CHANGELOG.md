@@ -18,6 +18,16 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Suricata IDS (#30): when a run ends, its capture is replayed through
+  Suricata with the analyst's rules in `rules/suricata/` (e.g. Emerging
+  Threats Open). Alerts show in a new "IDS alerts" lane at their packet
+  time and count towards the verdict by severity (1 alone is malicious).
+  The Activity tab keeps reloading a finished run for two minutes so they
+  appear without a refresh.
+- Packet capture now records on the VM's own interface (vnetN) instead of
+  the `cherry0` bridge: with `br_netfilter` loaded, the bridge showed a
+  guest's requests already redirected to the proxy, so no TCP stream
+  paired up in Wireshark or Suricata.
 - YARA scanning (#31): every file the guest uploads is matched against the
   analyst's rules in `rules/yara/` (any layout: own rules, signature-base,
   YARA Forge) with YARA-X's `yr`, compiled once at startup. Matches show on

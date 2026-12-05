@@ -118,7 +118,10 @@ func TestPacketCaptureFollowsTheRunAndDownloads(t *testing.T) {
 	e := newEnv(t, fakeAI{})
 	stopped, quit := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(quit) }) // runs before the server's Close, so a broken stop fails instead of hanging
-	e.srv.d.PCAP = func(ctx context.Context, path string) error {
+	e.srv.d.PCAP = func(ctx context.Context, osName, path string) error {
+		if osName != "win11" {
+			t.Errorf("capture for %q", osName)
+		}
 		os.MkdirAll(filepath.Dir(path), 0o755)
 		os.WriteFile(path, []byte("pcapng-bytes"), 0o644)
 		select {
@@ -128,6 +131,8 @@ func TestPacketCaptureFollowsTheRunAndDownloads(t *testing.T) {
 		}
 		return nil
 	}
+	analysed := make(chan [2]string, 1) // #30: the finished capture goes to post-run analysis
+	e.srv.d.AfterPCAP = func(_ context.Context, id, path string) { analysed <- [2]string{id, path} }
 	rec := e.do(upload(t, "win11", "s.zip", []byte("z")))
 	var run struct{ Session string }
 	json.Unmarshal(rec.Body.Bytes(), &run)
@@ -138,6 +143,14 @@ func TestPacketCaptureFollowsTheRunAndDownloads(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stop did not stop the packet capture")
+	}
+	select {
+	case a := <-analysed:
+		if a[0] != run.Session || a[1] != filepath.Join(e.cfg.PCAPDir(run.Session), "run.pcapng") {
+			t.Fatalf("analysed %v", a)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the finished capture was not analysed")
 	}
 	got := e.do(httptest.NewRequest("GET", path, nil))
 	if got.Body.String() != "pcapng-bytes" || !strings.HasPrefix(got.Header().Get("Content-Disposition"), "attachment;") {
@@ -151,5 +164,24 @@ func TestPacketCaptureFollowsTheRunAndDownloads(t *testing.T) {
 	}
 	if _, err := os.Stat(e.cfg.PCAPDir(run.Session)); !os.IsNotExist(err) {
 		t.Fatalf("capture left behind after delete: %v", err)
+	}
+}
+
+// #30: an IDS pass still running when Cherry shuts down is cancelled, so
+// Close does not wait out its timeout.
+func TestCloseCancelsPostRunAnalysis(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.srv.d.PCAP = func(ctx context.Context, _, _ string) error { <-ctx.Done(); return nil }
+	started := make(chan struct{})
+	e.srv.d.AfterPCAP = func(ctx context.Context, _, _ string) { close(started); <-ctx.Done() }
+	e.do(upload(t, "win11", "s.zip", []byte("z")))
+	e.post("/api/stop", `{"os":"win11"}`)
+	<-started
+	done := make(chan struct{})
+	go func() { e.srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the analysis")
 	}
 }

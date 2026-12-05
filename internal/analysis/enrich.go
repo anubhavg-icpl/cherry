@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/anubhavg-icpl/cherry/internal/session"
@@ -209,8 +210,15 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	if len(events) == 0 {
 		return v
 	}
-	first, last := events[0].TS, events[0].TS
+	// "ids" events are written after the run (ids.go): they place no time.
+	first, last := int64(0), int64(0)
 	for _, ev := range events {
+		if ev.Type == "ids" {
+			continue
+		}
+		if first == 0 {
+			first, last = ev.TS, ev.TS
+		}
 		first, last = min(first, ev.TS), max(last, ev.TS)
 	}
 	v.Duration = (last - first) / 1000
@@ -224,7 +232,18 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	// likewise follow their drop.
 	stored := map[string]bool{}
 	yara := map[string][]YaraMatch{}
+	var alerts []IDSAlert
 	for _, ev := range events {
+		if ev.Type == "ids" { // by each alert's packet time, not the event's
+			var e IDSEvent
+			json.Unmarshal(ev.Data, &e)
+			for _, a := range e.Alerts {
+				if until == 0 || a.TS <= until {
+					alerts = append(alerts, a)
+				}
+			}
+			continue
+		}
 		if until > 0 && ev.TS > until {
 			continue
 		}
@@ -254,7 +273,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			v.Sample = ev.Data
 			continue
 		}
-		if ev.Type == "yara" { // host-written, joined onto file cards above
+		if ev.Type == "yara" || ev.Type == "ids" { // host-written, handled above
 			continue
 		}
 		for _, o := range objects(ev.Data) {
@@ -296,8 +315,13 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	}
 	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
 	v.File = reverse(v.File)
+	sort.SliceStable(alerts, func(i, j int) bool { return alerts[i].TS > alerts[j].TS }) // newest first, like every lane
+	v.IDS = make([]Card, 0, len(alerts))
+	for _, a := range alerts {
+		v.IDS = append(v.IDS, idsCard(a, first))
+	}
 	flatten(tree, 0, baseline, &v.Tree)
-	v.Verdict = withYaraVerdict(verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File), v.File)
+	v.Verdict = withIDSVerdict(withYaraVerdict(verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File), v.File), alerts)
 	return v
 }
 

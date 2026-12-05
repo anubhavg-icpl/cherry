@@ -36,6 +36,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/anubhavg-icpl/cherry/internal/firewall"
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
+	"github.com/anubhavg-icpl/cherry/internal/ids"
 	"github.com/anubhavg-icpl/cherry/internal/netguard"
 	"github.com/anubhavg-icpl/cherry/internal/pcap"
 	"github.com/anubhavg-icpl/cherry/internal/session"
@@ -114,16 +115,23 @@ func run(root string) error {
 		log.Printf("WARNING: %v. Samples will not run until then.", err)
 	}
 	// Packet capture (#29) needs dumpcap with capture rights; without it runs
-	// still work, with no PCAP (checkRequirements warns).
-	var recordPCAP func(context.Context, string) error
+	// still work, with no PCAP (checkRequirements warns). It records on the
+	// VM's own interface, not the bridge: see vm.Manager.Iface for why.
+	var recordPCAP func(context.Context, string, string) error
 	if exe, err := exec.LookPath("dumpcap"); err == nil {
-		recordPCAP = pcap.Recorder{Exe: exe, Iface: config.Bridge, GuestPort: config.GuestPort, HostIPs: machines.GuestNets}.Record
+		recordPCAP = func(ctx context.Context, osName, path string) error {
+			iface, err := machines.Iface(osName)
+			if err != nil {
+				return fmt.Errorf("VM interface: %w", err)
+			}
+			return pcap.Recorder{Exe: exe, Iface: iface, GuestPort: config.GuestPort, HostIPs: machines.GuestNets}.Record(ctx, path)
+		}
 	}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
-		PCAP: recordPCAP,
+		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store),
 	})
 	defer ui.Close()
 	// Offline runs (#34): the proxy and DNS recorder answer the guest themselves
@@ -251,6 +259,44 @@ func yaraScanner(cfg config.Config, store *session.Store) func(path, sum string)
 		}{sum, ms})
 		if _, err := store.Append("yara", b); err != nil {
 			log.Printf("yara: record %s: %v", sum, err)
+		}
+	}
+}
+
+// idsPass joins the analyst's Suricata rules (config.SuricataDir) and
+// returns the post-run hook that replays a finished capture through
+// Suricata and records its alerts as one "ids" event (#30); nil when
+// suricata or rules are missing (logged, runs work without).
+func idsPass(cfg config.Config, store *session.Store) func(context.Context, string, string) {
+	exe, err := exec.LookPath("suricata")
+	if err != nil {
+		log.Printf("warning: suricata not on PATH: captures are not checked with IDS rules")
+		return nil
+	}
+	n, err := ids.Prepare(cfg.SuricataDir(), cfg.SuricataRules())
+	switch {
+	case err != nil:
+		log.Printf("warning: Suricata rules in %s: %v", cfg.SuricataDir(), err)
+		return nil
+	case n == 0:
+		log.Printf("Suricata: no rules in %s; put .rules files there (e.g. Emerging Threats Open) to check captures", cfg.SuricataDir())
+		return nil
+	}
+	log.Printf("Suricata: %d rule files from %s", n, cfg.SuricataDir())
+	r := ids.Runner{Exe: exe, Rules: cfg.SuricataRules()}
+	return func(ctx context.Context, id, path string) {
+		as, err := r.Alerts(ctx, path)
+		if err != nil {
+			log.Printf("suricata: session %s: %v", id, err)
+			return
+		}
+		log.Printf("suricata: session %s: %d alerts", id, len(as))
+		if len(as) == 0 {
+			return
+		}
+		b, _ := json.Marshal(struct{ Alerts []ids.Alert }{as})
+		if err := store.AppendTo(id, "ids", b); err != nil {
+			log.Printf("suricata: record session %s: %v", id, err)
 		}
 	}
 }

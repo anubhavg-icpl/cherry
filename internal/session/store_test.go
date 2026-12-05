@@ -141,3 +141,25 @@ func TestTouchRecordsTheGuestKeepalive(t *testing.T) {
 		t.Fatalf("LastSeen = %v", s.LastSeen())
 	}
 }
+
+// #30: the host appends its post-run analysis to a finished session, in
+// time order, never creating a session that does not exist.
+func TestAppendToWritesAFinishedSessionOnly(t *testing.T) {
+	s := NewStore(t.TempDir())
+	id, _ := s.Start()
+	s.Append("proc", []byte(`{"a":1}`))
+	s.Stop()
+	if err := s.AppendTo(id, "ids", []byte(`{"sid":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := s.Load(id)
+	if len(evs) != 2 || evs[1].Type != "ids" || evs[1].TS < evs[0].TS {
+		t.Fatalf("events: %+v", evs)
+	}
+	if err := s.AppendTo("4d6f7a1c-0000-4000-8000-000000000000", "ids", []byte(`{}`)); err == nil {
+		t.Fatal("AppendTo created a session")
+	}
+	if err := s.AppendTo("../x", "ids", []byte(`{}`)); err == nil {
+		t.Fatal("AppendTo accepted a path as id")
+	}
+}

@@ -13,7 +13,9 @@
 // Labels live beside the log in <uuid>.meta.json (meta.go).
 //
 // Invariant: Store is the ONLY writer of session files. Every guest POST and
-// every MITM capture goes through Append.
+// every MITM capture goes through Append, which writes only to the active
+// session. AppendTo is for the HOST's own post-run analysis (#30: IDS alerts
+// over the finished PCAP) and is never reachable from guest input.
 package session
 
 import (
@@ -128,6 +130,34 @@ func (s *Store) Append(typ string, data []byte) (Event, error) {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return ev, err
+}
+
+// AppendTo writes a host-produced event to session id, running or finished
+// (#30). It is stamped now, like Append, so files stay in time order; an
+// event about an earlier moment carries that time in its data.
+func (s *Store) AppendTo(id, typ string, data []byte) error {
+	if !validID(id) {
+		return fmt.Errorf("session: bad id %q", id)
+	}
+	if typ == "" || strings.ContainsAny(typ, "/\\?#. ") {
+		return fmt.Errorf("session: bad event type %q", typ)
+	}
+	if !json.Valid(data) {
+		return errors.New("session: event data is not valid JSON")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(s.path(id), os.O_WRONLY|os.O_APPEND, 0o644) // no O_CREATE: only an existing session
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	line, err := json.Marshal(Event{TS: s.now().UnixMilli(), Type: typ, Data: json.RawMessage(bytes.TrimSpace(data))})
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return err
 }
 
 // Load reads every event of a session in file (= time) order. A missing file

@@ -1,4 +1,5 @@
-// Package pcap records a run's packets on the VM bridge (#29).
+// Package pcap records a run's packets on the VM's interface (#29; not the
+// bridge, see vm.Manager.Iface).
 //
 // The capture is Wireshark's dumpcap, run as a separate process: it is the
 // tool distributions already grant packet-capture rights to (the wireshark
@@ -33,7 +34,7 @@ const maxKB = 512 * 1024
 // Recorder captures on Iface with the dumpcap at Exe.
 type Recorder struct {
 	Exe       string                // path or name of dumpcap
-	Iface     string                // the VM bridge (config.Bridge)
+	Iface     string                // the running VM's host interface (vm.Manager.Iface)
 	GuestPort int                   // the agent's API port, left out of the capture
 	HostIPs   func() []netip.Prefix // the host's addresses on the VM networks (vm.Manager.GuestNets)
 }
@@ -51,7 +52,7 @@ func Filter(hosts []netip.Prefix, guestPort int) string {
 	return "not (" + strings.Join(parts, " or ") + ")"
 }
 
-// Record writes the bridge's packets to path (pcapng) until ctx ends, then
+// Record writes the interface's packets to path (pcapng) until ctx ends, then
 // stops dumpcap cleanly. It returns dumpcap's error, if it failed early.
 func (r Recorder) Record(ctx context.Context, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

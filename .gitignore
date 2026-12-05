@@ -18,3 +18,5 @@ disks/*
 # the analyst's YARA rules and their compiled form (#31): not part of Cherry
 rules/yara/
 config/yara.yarc
+rules/suricata/
+config/suricata.rules

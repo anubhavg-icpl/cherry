@@ -17,7 +17,7 @@ type KV struct {
 // Card is one observation (a process start, registry write, connection or
 // HTTP request).
 type Card struct {
-	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http" | "dns" | "file"
+	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http" | "dns" | "file" | "ids"
 	At      int64  `json:"at"`      // seconds since the session's first event
 	Title   string `json:"title"`   // short headline
 	Fields  []KV   `json:"fields"`  // shown on the card (values truncated for display)
@@ -49,6 +49,7 @@ type View struct {
 	HTTP     []Card          `json:"http"`
 	DNS      []Card          `json:"dns"`
 	File     []Card          `json:"file"`
+	IDS      []Card          `json:"ids"` // Suricata alerts over the run's capture (#30), placed at their packet time
 	Tree     []ProcNode      `json:"tree"`
 	Sample   json.RawMessage `json:"sample,omitempty"` // sample.Info recorded by the host at run start
 	Verdict  Verdict         `json:"verdict"`          // over the cards in this view (so it follows the replay slider)

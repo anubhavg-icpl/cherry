@@ -71,15 +71,23 @@ type Deps struct {
 	// Firewall reports why the capture firewall is not in place (nil error =
 	// in place). A sample never runs without it (#23); nil skips the check.
 	Firewall func() error
-	// PCAP records the VM bridge's packets into path until ctx ends (#29,
-	// pcap.Recorder.Record); nil = no packet capture.
-	PCAP func(ctx context.Context, path string) error
+	// PCAP records the running VM's packets into path until ctx ends (#29,
+	// pcap.Recorder.Record on the VM's interface); nil = no packet capture.
+	PCAP func(ctx context.Context, osName, path string) error
+	// AfterPCAP analyses a finished run's capture (#30: Suricata) and records
+	// what it finds in session id. Called once PCAP returns; ctx ends when
+	// the Server closes. nil = no post-run analysis.
+	AfterPCAP func(ctx context.Context, id, path string)
 }
 
 // Server implements http.Handler.
 type Server struct {
 	d   Deps
 	mux *http.ServeMux
+	// life ends in Close, so post-run work (AfterPCAP) stops instead of
+	// holding shutdown for as long as an IDS pass may take.
+	life    context.Context
+	endLife context.CancelFunc
 
 	// screenshotEvery is a field (not a const) so tests can run the loop fast.
 	screenshotEvery time.Duration
@@ -108,6 +116,7 @@ func New(d Deps) *Server {
 		d.Logf = func(string, ...any) {}
 	}
 	s := &Server{d: d, mux: http.NewServeMux(), screenshotEvery: 3 * time.Second, unit: time.Second, now: time.Now}
+	s.life, s.endLife = context.WithCancel(context.Background())
 	sub, _ := fs.Sub(staticFS, "static")
 	s.mux.Handle("GET /", http.FileServerFS(sub))
 	s.mux.HandleFunc("GET /api/state", s.handleState)
@@ -172,6 +181,7 @@ func (s *Server) Close() {
 		s.timer.Stop()
 	}
 	s.mu.Unlock()
+	s.endLife()
 	s.loops.Wait()
 }
 

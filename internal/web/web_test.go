@@ -483,6 +483,8 @@ func TestStaleTimerNeverStopsALaterRun(t *testing.T) {
 	if e.srv.stopRun(old) {
 		t.Fatal("the first run's timer stopped the second run")
 	}
+	eventually(t, "the manual stop reaches the VM", func() bool { return e.vm.stops.Load() == 1 })
+	time.Sleep(20 * time.Millisecond) // a wrong second stop would land here
 	if _, active := e.st.Current(); !active || e.vm.stops.Load() != 1 {
 		t.Fatalf("second run not running (stops=%d)", e.vm.stops.Load())
 	}

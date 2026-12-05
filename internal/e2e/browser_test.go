@@ -348,6 +348,31 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		t.Fatalf("ATT&CK tags / verdict not shown: %v (verdict %q)", err, text("verdict"))
 	}
 
+	// Step 4c (#21): the verdict shows the sample's SHA-256, and the HTML
+	// report link downloads the session with the same verdict and hash.
+	if err := chromedp.Do(bctx, waitJS(`!document.getElementById("sample-id").hidden`)); err != nil {
+		t.Fatalf("sample hash not shown: %v", err)
+	}
+	href, err1 := chromedp.Run(bctx, chromedp.Evaluate[string](`document.getElementById("exp-html").getAttribute("href")`))
+	sid, err2 := chromedp.Run(bctx, chromedp.Evaluate[string](`document.getElementById("sample-id").textContent`))
+	if err1 != nil || err2 != nil {
+		t.Fatalf("export link: %v %v", err1, err2)
+	}
+	_, hash, ok := strings.Cut(sid, " · SHA-256 ")
+	if !ok || len(hash) != 64 {
+		t.Fatalf("sample line %q", sid)
+	}
+	rres, err := http.Get(uiSrv.URL + href)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := io.ReadAll(rres.Body)
+	rres.Body.Close()
+	if rres.StatusCode != 200 || !strings.Contains(string(rep), hash) || !strings.Contains(string(rep), "T1547.001") ||
+		strings.Contains(string(rep), "<img src=x") {
+		t.Fatalf("HTML report from the UI link (%s): %d\n%s", href, rres.StatusCode, rep)
+	}
+
 	// Step 5: process tree tab shows the sample under explorer.
 	if err := chromedp.Do(bctx,
 		tab("tree"),

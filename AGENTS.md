@@ -32,6 +32,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/`; `:8053` DNS recorder (`dns.go`) |
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply) |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
+| `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |

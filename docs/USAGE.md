@@ -31,6 +31,8 @@ The header always says what is happening: which VM is running and when the guest
 ### Activity
 At the top, the **verdict**: "Malicious activity", "Suspicious activity" or "No threats detected by the rules", with one reason per MITRE ATT&CK technique seen (for example `T1547.001 Registry Run Keys / Startup Folder: registry value upd = C:\x.exe`). It covers the cards shown, so in replay it follows the time slider. The rules are simple and explainable (`internal/analysis/attack.go`): treat the verdict as triage, and no tags as "not detected", not "clean".
 
+Under the verdict: the sample's name and SHA-256, and **Download report (HTML)** / **Download JSON**. The HTML report is one file you can attach to a ticket: verdict, the sample's SHA-256, SHA-1 and MD5 (and those of every file in the zip), every card with all its details and tags, and the process tree. It contains no script and blocks every network fetch, so opening it is safe even though its contents come from the malware. The JSON has the same data (`cherry_report` is the format version). Both always cover the whole session, whatever the slider shows.
+
 Cards that match a rule carry technique chips (hover for the name and the evidence; Details lists them under "MITRE ATT&CK").
 
 Five lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).

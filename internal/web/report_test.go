@@ -1,0 +1,117 @@
+package web
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/session"
+)
+
+type viewBuilder struct{ v analysis.View }
+
+func (b viewBuilder) Build(events []session.Event, _ int64) analysis.View {
+	v := b.v
+	for _, ev := range events {
+		if ev.Type == "sample" {
+			v.Sample = ev.Data
+		}
+	}
+	return v
+}
+
+const (
+	hostile     = `<script>alert(1)</script>`
+	hostileName = `<img src=x onerror=alert(3)>.zip` // base name: no slash
+)
+
+func reportEnv(t *testing.T) (*env, string, []byte) {
+	t.Helper()
+	e := newEnv(t, fakeAI{})
+	e.srv.d.Builder = viewBuilder{analysis.View{
+		Duration: 12,
+		Proc: []analysis.Card{{Kind: "proc", Title: "Process started", At: 3,
+			Detail: []analysis.KV{{Key: "Command line", Value: hostile + strings.Repeat("x", 500)}},
+			Tags:   []analysis.Tag{{ID: "T1059.001", Name: "PowerShell", Why: "command line: " + hostile}}}},
+		Tree:    []analysis.ProcNode{{Name: `"><img src=x onerror=alert(2)>`, PID: "7", Depth: 1}},
+		Verdict: analysis.Verdict{Level: "suspicious", Score: 2, Reasons: []string{"T1059.001 PowerShell: " + hostile}},
+	}}
+	payload := []byte("PK not really a zip " + hostile)
+	rec := e.do(upload(t, "win11", hostileName, payload))
+	if rec.Code != 200 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	var resp struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	return e, resp.Session, payload
+}
+
+// #21: the JSON report is the whole analysis plus the sample's hashes,
+// recorded by the host when the run started.
+func TestJSONReportCarriesSampleHashesAndAnalysis(t *testing.T) {
+	e, id, payload := reportEnv(t)
+	rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format=json", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "cherry-"+id+".json") {
+		t.Fatalf("json: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	var rep struct {
+		Format  int `json:"cherry_report"`
+		Session string
+		Sample  struct{ Name, SHA256 string }
+		Verdict analysis.Verdict
+		Proc    []analysis.Card
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	if rep.Format != reportFormat || rep.Session != id || rep.Sample.SHA256 != hex.EncodeToString(sum[:]) ||
+		rep.Sample.Name != hostileName || rep.Verdict.Level != "suspicious" || len(rep.Proc) != 1 {
+		t.Fatalf("report: %+v", rep)
+	}
+}
+
+// The HTML report is opened from disk in the analyst's browser: guest values
+// must come out escaped, and its CSP must forbid every script and fetch.
+func TestHTMLReportEscapesGuestValuesAndForbidsScript(t *testing.T) {
+	e, id, payload := reportEnv(t)
+	rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format=html", nil))
+	body := rec.Body.String()
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("html: %d %s", rec.Code, body)
+	}
+	for _, bad := range []string{"<script>", "<img"} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("unescaped guest value %q in report", bad)
+		}
+	}
+	sum := sha256.Sum256(payload)
+	for _, want := range []string{"&lt;script&gt;alert(1)&lt;/script&gt;", hex.EncodeToString(sum[:]), "Suspicious activity",
+		"T1059.001 PowerShell", strings.Repeat("x", 500), `content="default-src 'none'; style-src 'unsafe-inline'`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("report is missing %q", want)
+		}
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.HasPrefix(csp, "default-src 'none'") || strings.Contains(csp, "script-src") {
+		t.Fatalf("csp %q", csp)
+	}
+}
+
+func TestReportRefusesBadFormatsAndEmptySessions(t *testing.T) {
+	e, id, _ := reportEnv(t)
+	for path, code := range map[string]int{
+		"/api/sessions/" + id + "/report?format=pdf":                            400,
+		"/api/sessions/" + id + "/report":                                       400,
+		"/api/sessions/00000000-0000-0000-0000-000000000000/report?format=json": 404,
+		"/api/sessions/zzzzzzzz-0000-0000-0000-000000000000/report?format=html": 400,
+	} {
+		if rec := e.do(httptest.NewRequest("GET", path, nil)); rec.Code != code {
+			t.Errorf("%s: %d, want %d (%s)", path, rec.Code, code, bytes.TrimSpace(rec.Body.Bytes()))
+		}
+	}
+}

@@ -11,7 +11,8 @@
   Contract with tests: element ids (#os #duration #sample #b-run #b-stop #out #replay
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|http|dns #tree #modal #modal-body #modal-close #shot
-  #shotimg #verdict #verdict-level #verdict-reasons), .card, .card .tags .tag,
+  #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
+  #exp-json #exp-html), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -156,6 +157,9 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 #verdict[data-level=malicious] #verdict-level { color:var(--cherry); }
 #verdict-reasons { margin:6px 0 0; padding-left:18px; font-size:13.5px; }
 #verdict-reasons li { overflow-wrap:anywhere; }
+#sample-id { margin:6px 0 0; font:12.5px var(--mono); color:var(--mute); overflow-wrap:anywhere; }
+#exports { display:flex; gap:8px; margin-top:8px; }
+#exports a { text-decoration:none; }
 
 /* === PROCESS TREE === */
 .tree { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:10px 0; max-width:1100px; }
@@ -284,7 +288,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <section role="tabpanel" id="tab-activity" aria-labelledby="t-activity" hidden>
     <div class="act-head">
       <p id="act-hint">Run a sample, or pick a recorded session at the top, to see what it did.</p>
-      <div id="verdict" hidden role="status"><div id="verdict-level"></div><ul id="verdict-reasons"></ul><p class="hint">From ATT&amp;CK rules on what the guest reported: a triage aid, not proof either way.</p></div>
+      <div id="verdict" hidden role="status"><div id="verdict-level"></div><ul id="verdict-reasons"></ul><p id="sample-id" hidden></p><p class="hint">From ATT&amp;CK rules on what the guest reported: a triage aid, not proof either way.</p><div id="exports"><a class="btn small" id="exp-html" download>Download report (HTML)</a><a class="btn small" id="exp-json" download>Download JSON</a></div></div>
       <figure id="shot"><figcaption id="shotcap">VM screen</figcaption><img id="shotimg" alt="Screenshot of the VM at the selected time"></figure>
     </div>
     <div class="lanes">
@@ -510,6 +514,8 @@ async function loadView(id, at) {
   let v;
   try { v = await api("GET", "/api/sessions/" + encodeURIComponent(id) + "/view" + (at == null ? "" : "?at=" + encodeURIComponent(at))); }
   catch (e) { $("act-hint").textContent = "Could not load activity: " + e.message; return; }
+  const base = "/api/sessions/" + encodeURIComponent(id) + "/report?format=";
+  $("exp-html").href = base + "html"; $("exp-json").href = base + "json";
   lastDuration = v.duration || 0;
   if (at == null) slider.max = lastDuration;
   const sig = JSON.stringify(v);
@@ -541,6 +547,9 @@ function renderView(v) {
     box.dataset.level = vd.level;
     $("verdict-level").textContent = { malicious: "Malicious activity", suspicious: "Suspicious activity", none: "No threats detected by the rules" }[vd.level] || vd.level;
     $("verdict-reasons").replaceChildren(...(vd.reasons || []).map(r => el("li", null, r)));
+    const sm = v.sample, sid = $("sample-id");
+    sid.hidden = !(sm && sm.sha256);
+    if (sm && sm.sha256) sid.textContent = (sm.name || "sample") + " · SHA-256 " + sm.sha256;
     box.hidden = false;
   }
   $("act-hint").textContent = v.duration == null

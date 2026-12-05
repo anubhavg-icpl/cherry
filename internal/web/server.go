@@ -110,6 +110,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /api/sessions/{id}/view", s.handleView)
 	s.mux.HandleFunc("GET /api/sessions/{id}/screenshot", s.handleScreenshot)
+	s.mux.HandleFunc("GET /api/sessions/{id}/report", s.handleReport)
 	s.mux.HandleFunc("POST /api/ai", s.handleAI)
 	s.guarded = http.NewCrossOriginProtection().Handler(s.mux)
 	return s

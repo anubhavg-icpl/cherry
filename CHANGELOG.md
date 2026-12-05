@@ -18,6 +18,9 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Reports: download a session as a self-contained HTML report (no script,
+  strict CSP) or as JSON. Runs now record the sample's SHA-256/SHA-1/MD5 and
+  those of every file in the zip; the verdict shows the SHA-256 (#21).
 - MITRE ATT&CK tags on cards from explainable rules (persistence, execution,
   defence evasion, recovery inhibition, discovery, C2 signs) and a session
   verdict with one reason per technique (#20).

@@ -8,11 +8,13 @@
   Render it ONLY via textContent / createTextNode; never innerHTML. The
   browser e2e (internal/e2e/browser_test.go) fails if guest markup executes.
 
-  Contract with tests: element ids (#os #sample #b-run #b-stop #out #replay
+  Contract with tests: element ids (#os #duration #sample #b-run #b-stop #out #replay
+  #timer #tleft #b-extend
   #slider #row-net|proc|reg|http #tree #modal #modal-body #modal-close #shot
   #shotimg), .card, .card .btns button order (Details, Ask AI) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
-  The run upload's field order matters: "os" must precede "sample" (the server streams).
+  The run upload's field order matters: "os" and "duration" must precede
+  "sample" (the server streams).
 
   Sections: STYLE (tokens, layout, components) / MARKUP / SCRIPT (api, tabs,
   dialog, actions, state, replay, rendering).
@@ -58,6 +60,10 @@ body { font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; backg
 .status[data-state=running] .dot { background:var(--ok); box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 22%,transparent); }
 .status[data-state=running] { color:var(--ink); }
 .status[data-state=replay] .dot { background:var(--k-http); }
+.timer { display:flex; align-items:center; gap:8px; font-variant-numeric:tabular-nums; }
+.timer[hidden] { display:none; }
+#tleft { font-weight:650; min-width:4.5em; }
+.timer[data-low] #tleft { color:var(--cherry); }
 .timeline { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:14px; }
 .timeline label { color:var(--mute); }
 .timeline input[type=range] { width:min(280px,60vw); accent-color:var(--cherry); min-height:44px; }
@@ -177,6 +183,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
     Cherry
   </div>
   <div class="status" id="status-wrap" data-state="idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status">No VM running.</span></div>
+  <div class="timer" id="timer" hidden><span id="tleft" aria-label="Time left in the run"></span><button class="btn small" id="b-extend" title="Add one minute to the run">+1 min</button></div>
   <div class="timeline">
     <label for="replay">Session</label>
     <select id="replay"><option value="">Live</option></select>
@@ -203,6 +210,13 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
             <optgroup label="Windows"><option value="win11">Windows 11</option><option value="win10">Windows 10</option></optgroup>
             <optgroup label="Linux"><option value="linux-deb">Linux, deb family (Debian, Ubuntu)</option><option value="linux-rpm">Linux, rpm family (Fedora, Rocky, Alma)</option></optgroup>
           </select>
+        </div>
+        <div class="field">
+          <label for="duration">Run length</label>
+          <select id="duration" aria-describedby="duration-hint">
+            <option value="60">1 minute</option><option value="120" selected>2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="0">No limit</option>
+          </select>
+          <span class="hint" id="duration-hint">The VM is stopped when the time is up. You can add time while it runs.</span>
         </div>
         <div class="field">
           <span class="label" id="sample-label">Sample</span>
@@ -385,7 +399,8 @@ action($("b-run"), "Starting…", async () => {
   if (!f) { $("sample-err").textContent = "Choose a .zip sample to run."; $("sample").focus(); return; }
   say("Uploading " + f.name + " and starting " + osLabel(osv()) + "…");
   const fd = new FormData();
-  fd.append("os", osv());      // must come before the file: the server streams
+  fd.append("os", osv());      // os and duration must come before the file: the server streams
+  fd.append("duration", $("duration").value);
   fd.append("sample", f);
   const r = await api("POST", "/api/run", fd);
   say("Running " + f.name + " on " + osLabel(osv()) + ". Session " + r.session + ".\nActivity shows what it does as it happens.");
@@ -399,10 +414,29 @@ function ago(t) {
   const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000));
   return s < 5 ? "just now" : s < 60 ? s + " s ago" : Math.round(s / 60) + " min ago";
 }
+let stateAt = Date.now();
 async function refreshState() {
+  const wasRunning = state.running;
   try { state = await api("GET", "/api/state"); } catch (_) { return; }
-  paintStatus();
+  stateAt = Date.now();
+  paintStatus(); paintTimer();
+  if (wasRunning && !state.running) loadSessions(); // stopped by the run timer
 }
+// The server sends time left, not a clock time: no skew between host and page.
+function paintTimer() {
+  const box = $("timer");
+  if (!state.running || state.remaining_ms == null) { box.hidden = true; return; }
+  const left = Math.max(0, state.remaining_ms - (Date.now() - stateAt));
+  const sec = Math.ceil(left / 1000);
+  $("tleft").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0") + " left";
+  box.toggleAttribute("data-low", sec <= 15);
+  box.hidden = false;
+}
+setInterval(paintTimer, 500);
+action($("b-extend"), "Adding…", async () => {
+  const r = await api("POST", "/api/extend", { seconds: 60 });
+  state.remaining_ms = r.remaining_ms; stateAt = Date.now(); paintTimer();
+});
 function paintStatus() {
   const w = $("status-wrap"), s = $("status");
   if (sel.value) {

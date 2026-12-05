@@ -18,6 +18,10 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Run length with auto-stop: pick 1 to 10 minutes (or no limit), see the
+  time left, add a minute while it runs (#16).
+- Cherry starts without libvirt: the UI and replay work, VM actions explain
+  why they are disabled.
 - Tests for every package, a whole-stack test and a browser-driven end-to-end
   test (`just e2e`); CI on every push.
 

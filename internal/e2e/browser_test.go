@@ -277,6 +277,26 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		t.Fatal("Run click did not reach the VM layer")
 	}
 
+	// Step 1b (#16): the default 2-minute limit shows as a countdown, and
+	// "+1 min" really moves the server's deadline.
+	if err := chromedp.Do(bctx,
+		waitJS(`!document.getElementById("timer").hidden && /^[12]:\d\d left$/.test(document.getElementById("tleft").textContent)`),
+		chromedp.Click(chromedp.ID("b-extend")),
+		waitJS(`/^[23]:\d\d left$/.test(document.getElementById("tleft").textContent) && !document.getElementById("b-extend").disabled`),
+	); err != nil {
+		t.Fatalf("run timer: %v (shown %q)", err, text("tleft"))
+	}
+	var st struct {
+		Remaining int64 `json:"remaining_ms"`
+	}
+	if r, err := http.Get(uiSrv.URL + "/api/state"); err == nil {
+		json.NewDecoder(r.Body).Decode(&st)
+		r.Body.Close()
+	}
+	if st.Remaining < 150_000 || st.Remaining > 180_000 {
+		t.Fatalf("server time left after +1 min = %d ms, want ~180000", st.Remaining)
+	}
+
 	// Step 2: API → guest: the agent sees the session, fetches and unpacks the sample.
 	waitFor(t, 10*time.Second, "agent to extract the uploaded sample", func() bool {
 		b, err := os.ReadFile(filepath.Join(desktop, "evil.exe"))

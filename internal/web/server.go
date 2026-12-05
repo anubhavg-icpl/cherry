@@ -75,11 +75,18 @@ type Server struct {
 	// screenshotEvery is a field (not a const) so tests can run the loop fast.
 	screenshotEvery time.Duration
 
-	mu      sync.Mutex // guards the four fields below
-	busy    bool       // a run is booting or active; second /api/run gets 409
-	running bool       // run fully started
-	osName  string
-	cancel  context.CancelFunc // stops the screenshot loop
+	// unit scales run limits (time.Second; tests shrink it); now is the clock.
+	unit time.Duration
+	now  func() time.Time
+
+	mu       sync.Mutex // guards the fields below
+	busy     bool       // a run is booting or active; second /api/run gets 409
+	running  bool       // run fully started
+	osName   string
+	runID    string             // session id of the run
+	cancel   context.CancelFunc // stops the screenshot loop
+	deadline time.Time          // zero = no run limit
+	timer    *time.Timer        // auto-stop at deadline
 
 	loops sync.WaitGroup
 
@@ -90,7 +97,7 @@ func New(d Deps) *Server {
 	if d.Logf == nil {
 		d.Logf = func(string, ...any) {}
 	}
-	s := &Server{d: d, mux: http.NewServeMux(), screenshotEvery: 3 * time.Second}
+	s := &Server{d: d, mux: http.NewServeMux(), screenshotEvery: 3 * time.Second, unit: time.Second, now: time.Now}
 	sub, _ := fs.Sub(staticFS, "static")
 	s.mux.Handle("GET /", http.FileServerFS(sub))
 	s.mux.HandleFunc("GET /api/state", s.handleState)
@@ -99,6 +106,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("POST /api/finish", s.handleFinish)
 	s.mux.HandleFunc("POST /api/run", s.handleRun)
 	s.mux.HandleFunc("POST /api/stop", s.handleStop)
+	s.mux.HandleFunc("POST /api/extend", s.handleExtend)
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /api/sessions/{id}/view", s.handleView)
 	s.mux.HandleFunc("GET /api/sessions/{id}/screenshot", s.handleScreenshot)
@@ -143,6 +151,9 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.timer != nil {
+		s.timer.Stop()
 	}
 	s.mu.Unlock()
 	s.loops.Wait()
@@ -195,13 +206,20 @@ func osBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	id, _ := s.d.Store.Current()
 	s.mu.Lock()
-	running, osName := s.running, s.osName
+	running, osName, deadline := s.running, s.osName, s.deadline
 	s.mu.Unlock()
 	var seen *time.Time
 	if t := s.d.Store.LastSeen(); !t.IsZero() {
 		seen = &t
 	}
-	writeJSON(w, 200, map[string]any{"running": running, "os": osName, "session": id, "last_seen": seen})
+	// remaining_ms (null = no limit) is relative so the page's clock skew
+	// does not matter; it counts down locally between polls.
+	var remaining *int64
+	if running && !deadline.IsZero() {
+		ms := max(deadline.Sub(s.now()).Milliseconds(), 0)
+		remaining = &ms
+	}
+	writeJSON(w, 200, map[string]any{"running": running, "os": osName, "session": id, "last_seen": seen, "remaining_ms": remaining})
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ The Run tab has two parts.
 **Run a sample** (left):
 - Guest system: Windows 10, Windows 11, Linux (deb family) or Linux (rpm family). One VM per entry.
 - Sample: a .zip archive. The guest agent extracts it to the guest's `Desktop\temp` folder (`~/Desktop/temp` on Linux, owned by the analyst and executable).
+- Run length: 1, 2 (default), 5 or 10 minutes, or no limit. When the time is up Cherry stops the VM, exactly like Stop VM. While it runs, the header shows the time left and "+1 min" adds a minute (at most 30 minutes left at any time).
 - Run sample: reverts to the clean snapshot, starts the VM and begins recording.
 - Stop VM: powers the VM off and ends the session.
 - Output: the result of the last action. After "Start VM for install" it shows the agent install command and a "Copy install command" button.

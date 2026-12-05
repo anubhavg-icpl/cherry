@@ -27,10 +27,10 @@ import (
 const sid = "11111111-2222-3333-4444-555555555555"
 
 type fakeVM struct {
-	runs, shots atomic.Int32
-	stopGate    chan struct{} // if set, Stop blocks until closed
-	viewerGate  chan struct{}
-	setupErr    error
+	runs, shots, stops atomic.Int32
+	stopGate           chan struct{} // if set, Stop blocks until closed
+	viewerGate         chan struct{}
+	setupErr           error
 }
 
 func (f *fakeVM) Setup(os, iso, ip string) (string, error) {
@@ -45,6 +45,7 @@ func (f *fakeVM) Run(string) error                  { f.runs.Add(1); return nil 
 func (f *fakeVM) Screenshot(string) ([]byte, error) { f.shots.Add(1); return []byte("png"), nil }
 func (f *fakeVM) HostIP(string) string              { return "10.0.0.1" }
 func (f *fakeVM) Stop(string) error {
+	f.stops.Add(1)
 	if f.stopGate != nil {
 		<-f.stopGate
 	}
@@ -413,5 +414,117 @@ func TestUnknownGuestOSIsRefusedBeforeTheVMLayer(t *testing.T) {
 	}
 	if rec := e.do(upload(t, "linux-rpm", "a.zip", []byte("1"))); rec.Code != 200 {
 		t.Fatalf("linux-rpm run: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// uploadFor is upload with a run limit, in the field order the page sends.
+func uploadFor(t *testing.T, osName, duration string) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	mw.WriteField("os", osName)
+	mw.WriteField("duration", duration)
+	fw, _ := mw.CreateFormFile("sample", "s.zip")
+	fw.Write([]byte("z"))
+	mw.Close()
+	req := httptest.NewRequest("POST", "/api/run", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out: %s", what)
+}
+
+// #16: a run with a limit must power the VM off and close the session by
+// itself, exactly as the Stop button does, so a forgotten sample does not
+// keep running (and talking to the internet) indefinitely.
+func TestRunStopsItselfWhenTimeIsUp(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.srv.unit = time.Millisecond // 30 "seconds" = 30 ms
+	if rec := e.do(uploadFor(t, "win10", "30")); rec.Code != 200 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	var st struct {
+		Running   bool
+		Remaining *int64 `json:"remaining_ms"`
+	}
+	json.Unmarshal(e.do(httptest.NewRequest("GET", "/api/state", nil)).Body.Bytes(), &st)
+	if !st.Running || st.Remaining == nil || *st.Remaining > 30 {
+		t.Fatalf("state while running: %+v", st)
+	}
+	eventually(t, "auto-stop", func() bool {
+		_, active := e.st.Current()
+		return e.vm.stops.Load() == 1 && !active
+	})
+	if rec := e.do(uploadFor(t, "win10", "0")); rec.Code != 200 {
+		t.Fatalf("a new run after auto-stop: %d (busy flag not released?)", rec.Code)
+	}
+}
+
+// Stop then run again: a timer callback of the first run that was already
+// firing when Stop ran (time.Timer.Stop cannot recall it) must not stop the
+// second run. stopRun(oldID) is exactly what that callback executes.
+func TestStaleTimerNeverStopsALaterRun(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.srv.unit = time.Hour
+	e.do(uploadFor(t, "win10", "30"))
+	old, _ := e.st.Current()
+	if rec := e.post("/api/stop", `{"os":"win10"}`); rec.Code != 200 {
+		t.Fatalf("stop: %d", rec.Code)
+	}
+	e.do(uploadFor(t, "win10", "0"))
+	if e.srv.stopRun(old) {
+		t.Fatal("the first run's timer stopped the second run")
+	}
+	if _, active := e.st.Current(); !active || e.vm.stops.Load() != 1 {
+		t.Fatalf("second run not running (stops=%d)", e.vm.stops.Load())
+	}
+}
+
+// Extending moves the deadline, never past the cap, and needs a limited run.
+func TestExtendMovesTheDeadlineWithinTheCap(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	at := time.Unix(1000, 0)
+	e.srv.now = func() time.Time { return at }
+	e.srv.unit = time.Hour // keep the real timer far away
+	if rec := e.post("/api/extend", `{"seconds":60}`); rec.Code != 409 {
+		t.Fatalf("extend with nothing running: %d", rec.Code)
+	}
+	e.do(uploadFor(t, "win10", "60"))
+	remaining := func(rec *httptest.ResponseRecorder) int64 {
+		var r struct {
+			Remaining int64 `json:"remaining_ms"`
+		}
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return r.Remaining
+	}
+	if got := remaining(e.post("/api/extend", `{"seconds":60}`)); got != (120 * time.Hour).Milliseconds() {
+		t.Fatalf("after +60: %d", got)
+	}
+	if got := remaining(e.post("/api/extend", `{"seconds":1800}`)); got != (maxRunSecs * time.Hour).Milliseconds() {
+		t.Fatalf("not capped: %d", got)
+	}
+	if rec := e.post("/api/extend", `{"seconds":0}`); rec.Code != 400 {
+		t.Fatalf("zero extend: %d", rec.Code)
+	}
+}
+
+// Out-of-range limits are refused before the VM starts.
+func TestBadRunLimitIsRefusedBeforeTheVMStarts(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	for _, d := range []string{"5", "1801", "-1", "ten"} {
+		if rec := e.do(uploadFor(t, "win10", d)); rec.Code != 400 {
+			t.Errorf("duration %q: %d", d, rec.Code)
+		}
+	}
+	if e.vm.runs.Load() != 0 {
+		t.Fatal("VM started with a bad limit")
 	}
 }

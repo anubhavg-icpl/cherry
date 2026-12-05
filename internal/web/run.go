@@ -10,6 +10,10 @@
 //     reader can't look ahead, and the OS must be validated before any bytes
 //     hit disk. The page appends fields in that order.
 //   - Stop never waits on the VM: VM.Stop runs in its own goroutine.
+//   - Run limit (#16): an optional "duration" form field (seconds, between
+//     os and sample) arms a timer that stops the run through stopRun, the
+//     same path as the Stop button. The timer is bound to its session id so a
+//     stale timer can never stop a later run.
 package web
 
 import (
@@ -20,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,7 +49,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	osName, err := s.receiveUpload(r)
+	osName, dur, err := s.receiveUpload(r)
 	if err != nil {
 		code := 500
 		if errors.Is(err, errBadUpload) {
@@ -74,7 +79,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	s.running, s.osName, s.cancel = true, osName, cancel
+	s.running, s.osName, s.cancel, s.runID = true, osName, cancel, id
+	s.deadline = time.Time{}
+	if dur > 0 {
+		s.deadline = s.now().Add(dur)
+		s.armTimerLocked(id)
+	}
 	s.loops.Add(1)
 	s.mu.Unlock()
 	started = true
@@ -83,38 +93,90 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"session": id})
 }
 
-// receiveUpload streams the multipart body and returns the validated OS.
-func (s *Server) receiveUpload(r *http.Request) (string, error) {
+// Run limits, in seconds of the unit (time.Second; tests shrink it).
+const (
+	minRunSecs = 30
+	maxRunSecs = 30 * 60 // also the cap on time left after extending
+)
+
+// receiveUpload streams the multipart body and returns the validated OS and
+// run limit (0 = none).
+func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return "", fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
+		return "", 0, fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
 	}
-	osName := ""
+	osName, dur := "", time.Duration(0)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
-			return "", fmt.Errorf("%w: missing sample file", errBadUpload)
+			return "", 0, fmt.Errorf("%w: missing sample file", errBadUpload)
 		}
 		if err != nil {
-			return "", fmt.Errorf("%w: %v", errBadUpload, err)
+			return "", 0, fmt.Errorf("%w: %v", errBadUpload, err)
 		}
 		switch part.FormName() {
 		case "os":
 			b, _ := io.ReadAll(io.LimitReader(part, 64))
 			osName = strings.TrimSpace(string(b))
+		case "duration":
+			b, _ := io.ReadAll(io.LimitReader(part, 16))
+			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil || n != 0 && (n < minRunSecs || n > maxRunSecs) {
+				return "", 0, fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
+			}
+			dur = time.Duration(n) * s.unit
 		case "sample":
 			if !validOS(osName) {
-				return "", fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
+				return "", 0, fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
 			}
 			if !strings.EqualFold(filepath.Ext(part.FileName()), ".zip") {
-				return "", fmt.Errorf("%w: sample must be a .zip", errBadUpload)
+				return "", 0, fmt.Errorf("%w: sample must be a .zip", errBadUpload)
 			}
 			if err := s.saveZip(part); err != nil {
-				return "", err
+				return "", 0, err
 			}
-			return osName, nil
+			return osName, dur, nil
 		}
 	}
+}
+
+// armTimerLocked (re)starts the auto-stop timer for session id at
+// s.deadline. Caller holds s.mu.
+func (s *Server) armTimerLocked(id string) {
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.timer = time.AfterFunc(s.deadline.Sub(s.now()), func() {
+		if s.stopRun(id) {
+			s.d.Logf("web: run time is up; stopped session %s", id)
+		}
+	})
+}
+
+// handleExtend adds {"seconds":N} to a running, limited run. Time left is
+// capped at maxRunSecs so a stuck tab cannot keep a VM up forever.
+func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Seconds int }
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.Seconds < 1 || b.Seconds > maxRunSecs {
+		writeErr(w, 400, fmt.Sprintf("seconds must be 1..%d", maxRunSecs))
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.deadline.IsZero() {
+		writeErr(w, http.StatusConflict, "no time-limited run is active")
+		return
+	}
+	s.deadline = s.deadline.Add(time.Duration(b.Seconds) * s.unit)
+	if max := s.now().Add(maxRunSecs * s.unit); s.deadline.After(max) {
+		s.deadline = max
+	}
+	s.armTimerLocked(s.runID)
+	writeJSON(w, 200, map[string]any{"remaining_ms": s.deadline.Sub(s.now()).Milliseconds()})
 }
 
 func (s *Server) saveZip(src io.Reader) error {
@@ -143,13 +205,30 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
+	id := s.runID
+	s.mu.Unlock()
+	if !s.stopRun(id) {
 		writeErr(w, http.StatusConflict, "no VM is currently running")
 		return
 	}
+	writeJSON(w, 200, map[string]string{"message": "Stopping VM for " + osName + "."})
+}
+
+// stopRun ends run id (Stop button or the run timer): session closed, loops
+// cancelled, VM powered off in the background. false if id is not the
+// running session (already stopped, or a stale timer from an earlier run).
+func (s *Server) stopRun(id string) bool {
+	s.mu.Lock()
+	if !s.running || s.runID != id {
+		s.mu.Unlock()
+		return false
+	}
 	s.cancel()
-	s.running, s.busy = false, false
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	osName := s.osName
+	s.running, s.busy, s.deadline = false, false, time.Time{}
 	s.mu.Unlock()
 
 	s.d.Store.Stop()
@@ -158,7 +237,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 			s.d.Logf("web: vm stop: %v", err)
 		}
 	}()
-	writeJSON(w, 200, map[string]string{"message": "Stopping VM for " + osName + "."})
+	return true
 }
 
 // screenshotLoop saves a PNG at once and then every screenshotEvery, named

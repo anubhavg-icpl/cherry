@@ -118,7 +118,13 @@ func (b *rpcBackend) screenshot(domain string) (string, []byte, error) {
 	}
 	var buf bytes.Buffer
 	mime, err := b.l.DomainScreenshot(d, &buf, 0, 0)
-	if err != nil {
+	// GUARD: go-libvirt decodes the reply's MIME type from the stream's final
+	// (empty) message, so against a real libvirtd every call fails with
+	// "xdr:DecodeUint: EOF" AFTER the image was streamed into buf. The image
+	// is what matters (toPNG sniffs PNG/PPM itself); only an empty buf is a
+	// failure. Treating the error as fatal recorded no screenshots at all
+	// (found by internal/e2e/libvirt_test.go).
+	if err != nil && buf.Len() == 0 {
 		return "", nil, err
 	}
 	m := ""

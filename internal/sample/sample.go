@@ -42,8 +42,8 @@ type File struct {
 
 // Info is recorded as the session's "sample" event.
 type Info struct {
-	Name  string `json:"name"` // upload file name
-	Size  int64  `json:"size"`
+	Name string `json:"name"` // upload file name
+	Size int64  `json:"size"`
 	Hashes
 	Files []File `json:"files"`
 	Note  string `json:"note,omitempty"`

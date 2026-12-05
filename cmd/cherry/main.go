@@ -79,10 +79,7 @@ func run(root string) error {
 	if err != nil {
 		return fmt.Errorf("MITM CA: %w", err)
 	}
-	machines, err := vm.Connect(cfg)
-	if err != nil {
-		return fmt.Errorf("libvirt (%s): %w", config.LibvirtURI, err)
-	}
+	machines := connectVMs(cfg)
 	defer machines.Close()
 	enricher, err := analysis.NewEnricher(cfg.GeoDB(), cfg.Countries(), cfg.MsftCSV())
 	if err != nil {
@@ -148,6 +145,17 @@ func run(root string) error {
 	_ = uiSrv.Shutdown(shutCtx)
 	_ = guestSrv.Shutdown(shutCtx)
 	return err
+}
+
+// connectVMs never fails: without libvirt Cherry runs with offlineVM (see
+// offline.go) so sessions can still be reviewed.
+func connectVMs(cfg config.Config) machines {
+	m, err := vm.Connect(cfg)
+	if err != nil {
+		log.Printf("warning: libvirt (%s) not reachable: %v; VM actions are disabled, replay and the UI still work", config.LibvirtURI, err)
+		return offlineVM{err}
+	}
+	return m
 }
 
 func guardedListen(port int, nets func() []netip.Prefix) (net.Listener, error) {

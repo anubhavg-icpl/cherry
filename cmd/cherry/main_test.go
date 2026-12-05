@@ -63,3 +63,22 @@ func TestMissingAgentOnlyWarns(t *testing.T) {
 		t.Fatalf("warnings %q, err %v", w, err)
 	}
 }
+
+// Without libvirt the UI must still start (replay works), and every VM
+// action must say why it failed instead of a bare error; the guest ports
+// must accept nobody.
+func TestOfflineVMExplainsEveryActionAndOpensNoGuestPort(t *testing.T) {
+	o := offlineVM{errors.New("dial unix /var/run/libvirt/libvirt-sock: connect: no such file or directory")}
+	var _ machines = o
+	errs := []error{o.Run("win10"), o.Stop("win10"), o.InstallRun("win10"), o.FinishInstall("win10"), o.LaunchViewer()}
+	_, e1 := o.Setup("win10", "/i.iso", "")
+	_, e2 := o.Screenshot("win10")
+	for _, err := range append(errs, e1, e2) {
+		if err == nil || !strings.Contains(err.Error(), "libvirt is not reachable") || !strings.Contains(err.Error(), "libvirt-sock") {
+			t.Errorf("action error = %v", err)
+		}
+	}
+	if len(o.GuestNets()) != 0 || o.HostIP("win10") != "" {
+		t.Error("offline VM layer must expose no guest network")
+	}
+}

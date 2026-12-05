@@ -55,6 +55,9 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
   they listen on all addresses but close any connection that is not from a VM
   network to the host's address on it (`vm.Manager.GuestNets`). Tests that
   dial these ports must use a guarded listener or the handlers directly.
+- **libvirt is optional at start** (`cmd/cherry/offline.go`): if it cannot be
+  reached, the UI and replay still run and every VM action returns the
+  connect error. New VM methods must be added to both `machines` and `offlineVM`.
 - **Bridge `cherry0`, ports 8000/8080** are keyed in `internal/config`,
   `internal/firewall` and the VM network XML. The firewall must be applied
   after every boot or guest HTTP is not captured.

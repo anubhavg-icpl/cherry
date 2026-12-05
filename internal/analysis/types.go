@@ -15,12 +15,13 @@ type KV struct {
 // Card is one observation (a process start, registry write, connection or
 // HTTP request).
 type Card struct {
-	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http"
+	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http" | "dns"
 	At      int64  `json:"at"`      // seconds since the session's first event
 	Title   string `json:"title"`   // short headline
 	Fields  []KV   `json:"fields"`  // shown on the card (values truncated for display)
 	Detail  []KV   `json:"detail"`  // every guest value, as labelled rows for the "Details" dialog
 	Summary string `json:"summary"` // "key: value\n" lines sent to the AI verdict
+	Tags    []Tag  `json:"tags"`    // ATT&CK techniques with evidence (attack.go); never null
 }
 
 // ProcNode is one row of the flattened process tree (pre-order walk).
@@ -41,4 +42,5 @@ type View struct {
 	HTTP     []Card     `json:"http"`
 	DNS      []Card     `json:"dns"`
 	Tree     []ProcNode `json:"tree"`
+	Verdict  Verdict    `json:"verdict"` // over the cards in this view (so it follows the replay slider)
 }

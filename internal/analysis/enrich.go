@@ -205,7 +205,7 @@ func summary(o obj) string {
 // Build renders the view at `until` (unix ms; 0 = whole session). Events are
 // expected in time order (session.Store guarantees it).
 func (e *Enricher) Build(events []session.Event, until int64) View {
-	var v View
+	v := View{Verdict: Verdict{Level: "none", Reasons: []string{}}}
 	if len(events) == 0 {
 		return v
 	}
@@ -228,28 +228,36 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			continue
 		}
 		for _, o := range objects(ev.Data) {
+			tagged := func(c Card) Card {
+				c.Tags = tagsFor(ev.Type, o)
+				if c.Tags == nil {
+					c.Tags = []Tag{}
+				}
+				return c
+			}
 			switch ev.Type {
 			case "proc":
-				v.Proc = append(v.Proc, procCard(o, at))
+				v.Proc = append(v.Proc, tagged(procCard(o, at)))
 			case "reg":
-				v.Reg = append(v.Reg, regCard(o, at))
+				v.Reg = append(v.Reg, tagged(regCard(o, at)))
 			case "net":
 				if c, ok := e.netCard(o, at); ok {
-					v.Net = append(v.Net, c)
+					v.Net = append(v.Net, tagged(c))
 				}
 			case "dns":
 				if !fqdnExcluded(o.get("Name")) {
-					v.DNS = append(v.DNS, dnsCard(o, at))
+					v.DNS = append(v.DNS, tagged(dnsCard(o, at)))
 				}
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
-					v.HTTP = append(v.HTTP, httpCard(o, at))
+					v.HTTP = append(v.HTTP, tagged(httpCard(o, at)))
 				}
 			}
 		}
 	}
 	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
 	flatten(tree, 0, baseline, &v.Tree)
+	v.Verdict = verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS)
 	return v
 }
 

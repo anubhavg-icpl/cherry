@@ -1,0 +1,264 @@
+// attack.go: MITRE ATT&CK tags per card and an overall session verdict (#20).
+//
+// The rules are deliberately simple, explainable string matches on what the
+// guest reported; every tag carries the evidence that triggered it, and the
+// verdict lists those reasons, so the analyst can check each one. They are a
+// triage aid, not a detection engine: absence of tags is not "clean".
+//
+// Technique IDs and names are from MITRE ATT&CK Enterprise
+// (https://attack.mitre.org/techniques/enterprise/). Change a name here only
+// to follow ATT&CK; the UI shows ID and name verbatim.
+//
+// Verdict: each distinct technique counts once with its weight; the score
+// thresholds are scoreMalicious / scoreSuspicious. Weights follow how rarely
+// benign software does the thing during a short run: persistence, defence
+// evasion and recovery inhibition are heavy; plain script execution is light.
+package analysis
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Tag is one ATT&CK technique on a card, with the evidence for it.
+type Tag struct {
+	ID   string `json:"id"`   // "T1547.001"
+	Name string `json:"name"` // "Registry Run Keys / Startup Folder"
+	Why  string `json:"why"`  // the matched evidence, shown to the analyst
+}
+
+// Verdict is the session-level triage result.
+type Verdict struct {
+	Level   string   `json:"level"` // "malicious" | "suspicious" | "none"
+	Score   int      `json:"score"`
+	Reasons []string `json:"reasons"` // one per technique, heaviest first
+}
+
+type technique struct {
+	id, name string
+	weight   int
+}
+
+var (
+	tRunKey     = technique{"T1547.001", "Registry Run Keys / Startup Folder", 3}
+	tWinlogon   = technique{"T1547.004", "Winlogon Helper DLL", 3}
+	tWinService = technique{"T1543.003", "Windows Service", 3}
+	tAppInit    = technique{"T1546.010", "AppInit DLLs", 3}
+	tCron       = technique{"T1053.003", "Cron", 3}
+	tSchTask    = technique{"T1053.005", "Scheduled Task", 3}
+	tSystemd    = technique{"T1543.002", "Systemd Service", 3}
+	tRCScripts  = technique{"T1037.004", "RC Scripts", 3}
+	tShellCfg   = technique{"T1546.004", "Unix Shell Configuration Modification", 3}
+	tXDG        = technique{"T1547.013", "XDG Autostart Entries", 3}
+	tPreload    = technique{"T1574.006", "Dynamic Linker Hijacking", 3}
+	tSSHKeys    = technique{"T1098.004", "SSH Authorized Keys", 3}
+	tSudo       = technique{"T1548.003", "Sudo and Sudo Caching", 3}
+	tUdev       = technique{"T1546.017", "Udev Rules", 3}
+	tPkgHook    = technique{"T1546.016", "Installer Packages", 3}
+	tPowerShell = technique{"T1059.001", "PowerShell", 1}
+	tCmd        = technique{"T1059.003", "Windows Command Shell", 1}
+	tUnixShell  = technique{"T1059.004", "Unix Shell", 1}
+	tVBS        = technique{"T1059.005", "Visual Basic", 1}
+	tObfusc     = technique{"T1027", "Obfuscated Files or Information", 3}
+	tDecode     = technique{"T1140", "Deobfuscate/Decode Files or Information", 2}
+	tMshta      = technique{"T1218.005", "Mshta", 3}
+	tRegsvr32   = technique{"T1218.010", "Regsvr32", 3}
+	tRundll32   = technique{"T1218.011", "Rundll32", 2}
+	tInhibit    = technique{"T1490", "Inhibit System Recovery", 5}
+	tClearLogs  = technique{"T1070.001", "Clear Windows Event Logs", 4}
+	tClearHist  = technique{"T1070.003", "Clear Command History", 3}
+	tFirewall   = technique{"T1562.004", "Disable or Modify System Firewall", 3}
+	tNewUser    = technique{"T1136.001", "Local Account", 3}
+	tSysInfo    = technique{"T1082", "System Information Discovery", 1}
+	tOwner      = technique{"T1033", "System Owner/User Discovery", 1}
+	tIngress    = technique{"T1105", "Ingress Tool Transfer", 2}
+	tNonStdPort = technique{"T1571", "Non-Standard Port", 2}
+	tDNSC2      = technique{"T1071.004", "Application Layer Protocol: DNS", 2}
+)
+
+const (
+	scoreMalicious  = 5
+	scoreSuspicious = 2
+)
+
+func (t technique) tag(why string) Tag { return Tag{ID: t.id, Name: t.name, Why: why} }
+
+// cmdRule matches a lower-cased command line.
+type cmdRule struct {
+	re *regexp.Regexp
+	t  technique
+}
+
+var cmdRules = []cmdRule{
+	{regexp.MustCompile(`\bpowershell(\.exe)?\b|\bpwsh\b`), tPowerShell},
+	{regexp.MustCompile(`\s-e(nc(odedcommand)?)?\s+[a-z0-9+/=]{16,}`), tObfusc},
+	{regexp.MustCompile(`(^|[\\/\s"])cmd(\.exe)?["\s]+/[ck]\b`), tCmd},
+	{regexp.MustCompile(`(^|[/\s])(ba|z|da)?sh\s+-c\b`), tUnixShell},
+	{regexp.MustCompile(`\b[wc]script(\.exe)?\b`), tVBS},
+	{regexp.MustCompile(`\bmshta(\.exe)?\b`), tMshta},
+	{regexp.MustCompile(`\bregsvr32(\.exe)?\b.*\s/i:`), tRegsvr32},
+	{regexp.MustCompile(`\brundll32(\.exe)?\b`), tRundll32},
+	{regexp.MustCompile(`\bcertutil(\.exe)?\b.*-(urlcache|decode)`), tDecode},
+	{regexp.MustCompile(`\bbase64\s+(-d|--decode)\b`), tDecode},
+	{regexp.MustCompile(`\bschtasks(\.exe)?\b.*\s/create\b`), tSchTask},
+	{regexp.MustCompile(`\bcrontab\b`), tCron},
+	{regexp.MustCompile(`\bvssadmin(\.exe)?\b.*\bdelete\s+shadows\b|\bwmic\b.*shadowcopy\s+delete|\bbcdedit\b.*recoveryenabled\s+no|\bwbadmin\b.*delete\s+catalog`), tInhibit},
+	{regexp.MustCompile(`\bwevtutil(\.exe)?\b.*\s(cl|clear-log)\b`), tClearLogs},
+	{regexp.MustCompile(`\bhistory\s+-c\b|\.bash_history`), tClearHist},
+	{regexp.MustCompile(`\bnetsh\b.*\b(firewall|advfirewall)\b.*\b(off|disable)\b|\biptables\s+-f\b|\bufw\s+disable\b|\bsetenforce\s+0\b`), tFirewall},
+	{regexp.MustCompile(`\bnet(\.exe)?\s+user\b.*\s/add\b|\buseradd\b|\badduser\b`), tNewUser},
+	{regexp.MustCompile(`\bsysteminfo\b|\buname\s+-a\b|\bhostnamectl\b`), tSysInfo},
+	{regexp.MustCompile(`\bwhoami\b`), tOwner},
+	{regexp.MustCompile(`\b(curl|wget)\b.*\|\s*(ba|z|da)?sh\b|\binvoke-webrequest\b|\biwr\b.*http|\bbitsadmin\b.*\/transfer`), tIngress},
+}
+
+// regKey maps a Windows key path (lower-cased) to a technique.
+var regKeys = []struct {
+	sub string
+	t   technique
+}{
+	{`\currentversion\runonce`, tRunKey},
+	{`\currentversion\run`, tRunKey},
+	{`\currentcontrolset\services`, tWinService},
+	{`\currentversion\winlogon`, tWinlogon},
+	{`\currentversion\windows`, tAppInit},
+}
+
+// autostartFiles maps a Linux autostart path prefix to a technique; first match wins.
+var autostartFiles = []struct {
+	prefix string
+	t      technique
+}{
+	{"/etc/cron", tCron}, {"/etc/anacrontab", tCron}, {"/var/spool/cron/", tCron},
+	{"/etc/systemd/", tSystemd}, {"/.config/systemd/", tSystemd},
+	{"/etc/rc.local", tRCScripts}, {"/etc/init.d/", tRCScripts},
+	{"/etc/xdg/autostart/", tXDG}, {"/.config/autostart/", tXDG},
+	{"/etc/ld.so.", tPreload},
+	{"/.ssh/authorized_keys", tSSHKeys},
+	{"/etc/sudoers", tSudo},
+	{"/etc/udev/rules.d/", tUdev},
+	{"/etc/apt/apt.conf.d/", tPkgHook}, {"/etc/dnf/plugins/", tPkgHook},
+	{"/etc/profile", tShellCfg}, {"/etc/bash", tShellCfg}, {"/etc/environment", tShellCfg}, {"/etc/zsh/", tShellCfg},
+	{"/.bashrc", tShellCfg}, {"/.profile", tShellCfg}, {"/.bash_profile", tShellCfg}, {"/.bash_login", tShellCfg}, {"/.zshrc", tShellCfg},
+}
+
+// commonPorts are not "non-standard" for T1571.
+var commonPorts = map[string]bool{"80": true, "443": true, "53": true, "853": true, "123": true, "8080": true, "8443": true}
+
+// toolExt marks a downloaded tool or script for T1105.
+var toolExt = regexp.MustCompile(`\.(exe|dll|scr|ps1|bat|vbs|hta|js|jar|msi|sh|elf|bin|py|so|deb|rpm)(\?|$)`)
+
+// tagsFor returns the techniques one event shows.
+func tagsFor(kind string, o obj) []Tag {
+	var out []Tag
+	switch kind {
+	case "proc":
+		cmd := strings.ToLower(o.get("CommandLine"))
+		if cmd == "" {
+			cmd = strings.ToLower(o.get("ProcessName"))
+		}
+		for _, r := range cmdRules {
+			if m := r.re.FindString(cmd); m != "" {
+				out = append(out, r.t.tag("command line: "+strings.TrimSpace(trunc(m, 60))))
+			}
+		}
+	case "reg":
+		path := strings.ToLower(o.get("PSPath"))
+		if strings.HasPrefix(path, "/") {
+			full := path + strings.ToLower(o.get("Name"))
+			for _, f := range autostartFiles {
+				if strings.Contains(full, f.prefix) {
+					out = append(out, f.t.tag("file written: "+path+o.get("Name")))
+					break
+				}
+			}
+			break
+		}
+		for _, k := range regKeys {
+			if strings.Contains(path, k.sub) {
+				if k.t == tAppInit && !strings.EqualFold(o.get("Name"), "AppInit_DLLs") {
+					continue
+				}
+				out = append(out, k.t.tag(fmt.Sprintf("registry value %s = %s", o.get("Name"), trunc(o.get("Value"), 60))))
+				break
+			}
+		}
+	case "net":
+		if p := o.get("RemotePort"); p != "" && !commonPorts[p] {
+			out = append(out, tNonStdPort.tag(fmt.Sprintf("connection to %s:%s", o.get("RemoteAddress"), p)))
+		}
+	case "httpdump":
+		if u := strings.ToLower(o.get("Url")); toolExt.MatchString(u) {
+			out = append(out, tIngress.tag("download: "+trunc(o.get("Url"), 80)))
+		}
+	case "dns":
+		name := o.get("Name")
+		long := false
+		for _, l := range strings.Split(name, ".") {
+			if len(l) >= 40 {
+				long = true
+			}
+		}
+		if o.get("Type") == "TXT" || long {
+			out = append(out, tDNSC2.tag(fmt.Sprintf("%s lookup of %s", o.get("Type"), trunc(name, 80))))
+		}
+	}
+	return out
+}
+
+// verdictOf scores the distinct techniques over every card.
+func verdictOf(lanes ...[]Card) Verdict {
+	type hit struct {
+		w   int
+		why string
+	}
+	seen := map[string]hit{}
+	names := map[string]string{}
+	for _, cards := range lanes {
+		for _, c := range cards {
+			for _, t := range c.Tags {
+				if _, ok := seen[t.ID]; !ok {
+					seen[t.ID] = hit{weightOf(t.ID), t.Why}
+					names[t.ID] = t.Name
+				}
+			}
+		}
+	}
+	v := Verdict{Level: "none", Reasons: []string{}}
+	ids := make([]string, 0, len(seen))
+	for id, h := range seen {
+		v.Score += h.w
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if seen[ids[i]].w != seen[ids[j]].w {
+			return seen[ids[i]].w > seen[ids[j]].w
+		}
+		return ids[i] < ids[j]
+	})
+	for _, id := range ids {
+		v.Reasons = append(v.Reasons, id+" "+names[id]+": "+seen[id].why)
+	}
+	switch {
+	case v.Score >= scoreMalicious:
+		v.Level = "malicious"
+	case v.Score >= scoreSuspicious:
+		v.Level = "suspicious"
+	}
+	return v
+}
+
+var weights = func() map[string]int {
+	m := map[string]int{}
+	for _, t := range []technique{tRunKey, tWinlogon, tWinService, tAppInit, tCron, tSchTask, tSystemd, tRCScripts,
+		tShellCfg, tXDG, tPreload, tSSHKeys, tSudo, tUdev, tPkgHook, tPowerShell, tCmd, tUnixShell, tVBS, tObfusc,
+		tDecode, tMshta, tRegsvr32, tRundll32, tInhibit, tClearLogs, tClearHist, tFirewall, tNewUser, tSysInfo,
+		tOwner, tIngress, tNonStdPort, tDNSC2} {
+		m[t.id] = t.weight
+	}
+	return m
+}()
+
+func weightOf(id string) int { return weights[id] }

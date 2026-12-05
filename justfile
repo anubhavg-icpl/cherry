@@ -11,6 +11,13 @@ check:
 e2e dir="docs/screenshots/e2e":
     CHERRY_E2E_ARTIFACTS={{dir}} go test -count=1 -v -run UIToAPI ./internal/e2e/
 
+# Cherry against a REAL Debian guest under QEMU/KVM (internal/e2e/vm_test.go):
+# real agent install, sample run typed through the Screen tab, cards from the
+# guest. Needs qemu-system-x86_64, /dev/kvm and Chromium; no root or libvirt.
+# Downloads a pinned, SHA-512-checked cloud image (~400 MB) once.
+e2e-vm dir="docs/screenshots/e2e-vm":
+    CHERRY_VM_E2E=1 CHERRY_E2E_ARTIFACTS={{dir}} go test -count=1 -timeout 20m -v -run 'RealLinuxVM|RealQEMU' ./internal/e2e/
+
 # Host binary plus the guest agents it serves at /agent.exe and /agent-linux.
 # The Linux agent is static (CGO_ENABLED=0) so one binary runs on every
 # distribution of both families.

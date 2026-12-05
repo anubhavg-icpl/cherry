@@ -16,6 +16,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
 | Browser e2e | `just e2e` (needs Chromium/Chrome; saves step screenshots) |
+| Real-VM e2e | `just e2e-vm` (QEMU/KVM + Chromium, no root; boots a pinned Debian cloud image, ~400 MB once, a few minutes) |
 | CI | `.github/workflows/ci.yml` runs the gate + build on every push and PR |
 
 ## Layout
@@ -39,7 +40,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |
-| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root) |
+| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root). `qemu_test.go` drives a real QEMU's VNC through the Screen tab (runs when qemu + /dev/kvm exist). `vm_test.go` (opt-in, `CHERRY_VM_E2E=1`) is a real Debian guest end to end; its TestMain doubles as the guestfwd relay |
 
 ## Landmines
 

@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- `just e2e-vm`: Cherry against a real Debian guest under QEMU/KVM, no root
+  or libvirt: the agent installed by the UI's command and by the .deb, the
+  sample started by typing into the Screen tab, process, autostart, file and
+  connection cards from the guest, then a URL run. The Screen tab is also
+  tested against a real QEMU VNC server whenever QEMU and KVM are present.
 - Screen tab: the VM's display in the browser, with mouse and keyboard, over
   a same-origin WebSocket (/api/vnc) bridged to libvirt's VNC; no external
   viewer needed. The VM's VNC display now listens on 127.0.0.1 only (it has
@@ -57,6 +62,10 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- The guest agent started no new session when the analyst stopped a run and
+  started the next within one poll interval (5 s): it never saw "no", kept the
+  old session's collectors and fetched neither the new sample nor URL. It now
+  compares session ids. Found by the real-VM test.
 - The guest can no longer add events to a stopped session: `/api/post`
   answers 409 outside an active session, as the proxy already did.
 - The UI refuses cross-site requests and DNS-rebound host names, so another

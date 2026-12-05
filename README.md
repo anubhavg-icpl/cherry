@@ -61,9 +61,14 @@ Malware runs with internet access so it behaves normally. Its traffic leaves thr
 ```sh
 just check     # gofmt, vet (host + Windows agent), all tests with -race
 just e2e       # browser-driven UI → API → guest agent → UI test, saves screenshots
+just e2e-vm    # a REAL Debian guest under QEMU/KVM: agent install (command and .deb),
+               # sample typed in through the Screen tab, cards from the guest, URL run
 ```
 
 The browser test needs Chromium or Chrome and skips without it. CI runs both on every push.
+`just e2e-vm` needs `qemu-system-x86_64`, a usable `/dev/kvm` and Chromium, but no root,
+libvirt or bridge (QEMU user networking); it downloads a pinned, checksummed Debian cloud
+image (~400 MB) once into `~/.cache/cherry-e2e` and takes a few minutes. Not in CI.
 
 ## Acknowledgements
 

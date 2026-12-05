@@ -258,3 +258,45 @@ func TestStalledClientCannotWedgeShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A CDN name with one dead address: the guest dialled the dead one, and the
+// redirect already accepted its TCP handshake, so only the proxy can try
+// the name's other addresses, as the guest's own client would have.
+// 127.0.0.2 stands in for the dead address (nothing listens there), and
+// "localhost" for the name, whose address 127.0.0.1 is live.
+func TestDeadOriginalDestinationFallsBackToTheHostName(t *testing.T) {
+	live, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	go func() {
+		for {
+			c, err := live.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(live.Addr().String())
+	d := &net.Dialer{Timeout: 2 * time.Second}
+	dead := "127.0.0.2:" + port
+	if c, err := d.Dial("tcp", dead); err == nil {
+		c.Close()
+		t.Skip("127.0.0.2 answers here")
+	}
+	c, err := dialUpstream(context.Background(), d, "tcp", dead, "localhost:"+port)
+	if err != nil {
+		t.Fatalf("no fallback to the host name: %v", err)
+	}
+	if got := c.RemoteAddr().String(); got != live.Addr().String() {
+		t.Errorf("fell back to %s, want %s", got, live.Addr())
+	}
+	c.Close()
+	// An IP-literal Host names no other address: the failure stands.
+	if c, err := dialUpstream(context.Background(), d, "tcp", dead, "127.0.0.1:"+port); err == nil {
+		c.Close()
+		t.Error("an IP-literal Host was dialled instead of the guest's destination")
+	}
+}

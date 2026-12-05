@@ -12,6 +12,10 @@
 //     concurrent connections are bounded, and upstream dials refuse
 //     loopback/private/link-local addresses: REDIRECTed traffic originates on
 //     the host and would otherwise bypass the FORWARD drop rules for the LAN.
+//   - The guest's client cannot fall back by itself: the redirect completed its
+//     TCP handshake, so a dead destination reaches it as a 502, not as the
+//     connect failure that makes curl or a browser try the name's next address.
+//     The proxy does that fallback for it (dialUpstream).
 //   - Upstream TLS is NOT verified: the goal is to observe what the malware
 //     sends, including to self-signed C2 hosts, and to relay whatever answers.
 package capture
@@ -169,10 +173,7 @@ func (p *Proxy) handle(raw net.Conn) {
 
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if fixed != "" {
-				addr = fixed
-			}
-			return p.dialer().DialContext(ctx, network, addr)
+			return dialUpstream(ctx, p.dialer(), network, fixed, addr)
 		},
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true, ServerName: sni}, //nolint:gosec // see contract
 		TLSHandshakeTimeout:   dialTimeout,
@@ -208,6 +209,35 @@ func (p *Proxy) handle(raw net.Conn) {
 		ErrorLog:          nil,
 	}
 	srv.Serve(newOneConnListener(conn))
+}
+
+// dialUpstream dials the address the guest dialled (fixed, from
+// SO_ORIGINAL_DST) or, without one, addr (the request's Host). When the
+// fixed address does not answer and the request names a host, it dials that
+// name on the same port, which tries each of its addresses: what the guest's
+// client would have done had it seen the failed connect (a multi-homed CDN
+// with one unreachable address otherwise fails every run that picks it).
+// The dialer's private-address guard runs on every address tried.
+func dialUpstream(ctx context.Context, d *net.Dialer, network, fixed, addr string) (net.Conn, error) {
+	if fixed == "" {
+		return d.DialContext(ctx, network, addr)
+	}
+	c, err := d.DialContext(ctx, network, fixed)
+	if err == nil || ctx.Err() != nil {
+		return c, err
+	}
+	name, _, _ := net.SplitHostPort(addr)
+	_, port, _ := net.SplitHostPort(fixed)
+	if name == "" || port == "" {
+		return nil, err
+	}
+	if _, perr := netip.ParseAddr(name); perr == nil {
+		return nil, err // an IP literal names no other address
+	}
+	if c, ferr := d.DialContext(ctx, network, net.JoinHostPort(name, port)); ferr == nil {
+		return c, nil
+	}
+	return nil, err
 }
 
 func (p *Proxy) dialer() *net.Dialer {

@@ -10,7 +10,7 @@
 
   Contract with tests: element ids (#os #duration #sample #b-run #b-stop #out #replay
   #timer #tleft #b-extend
-  #slider #row-net|proc|reg|http #tree #modal #modal-body #modal-close #shot
+  #slider #row-net|proc|reg|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg), .card, .card .btns button order (Details, Ask AI) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -33,7 +33,7 @@
 :root {
   --bg:#f2f4f3; --panel:#fff; --sunk:#e8ecea; --line:#d3dad7; --ink:#17201e; --mute:#55625f;
   --cherry:#a3183a; --cherry-ink:#fff; --cherry-soft:#f7e3e8;
-  --k-proc:#a3183a; --k-reg:#8c5a0b; --k-net:#2b5f63; --k-http:#3f4fb8;
+  --k-proc:#a3183a; --k-reg:#8c5a0b; --k-net:#2b5f63; --k-http:#3f4fb8; --k-dns:#6a3f8f;
   --ok:#1f6b43; --warn-bg:#fbf3e4; --warn-line:#e3c27e; --warn-ink:#5e3d05;
   --focus:#2b5f63; --r:8px;
   --mono:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace;
@@ -41,7 +41,7 @@
 @media (prefers-color-scheme: dark) { :root {
   --bg:#121817; --panel:#1a2120; --sunk:#151b1a; --line:#2c3634; --ink:#e4eae8; --mute:#9aa8a4;
   --cherry:#e2557a; --cherry-ink:#1a0a0f; --cherry-soft:#3a1a23;
-  --k-proc:#f07a96; --k-reg:#e0a84a; --k-net:#6fb7bc; --k-http:#9aa6f2;
+  --k-proc:#f07a96; --k-reg:#e0a84a; --k-net:#6fb7bc; --k-http:#9aa6f2; --k-dns:#c49be8;
   --ok:#5fcf91; --warn-bg:#2a2214; --warn-line:#6b5426; --warn-ink:#f0d9a8; --focus:#6fb7bc;
 }}
 * { box-sizing:border-box; min-width:0; }
@@ -125,7 +125,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 #shot { display:none; margin:0; flex:0 1 340px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
 #shot figcaption { padding:8px 12px; font-size:13px; color:var(--mute); border-bottom:1px solid var(--line); }
 #shot img { display:block; width:100%; aspect-ratio:16/10; object-fit:contain; background:var(--sunk); }
-.lanes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:start; }
+.lanes { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:14px; align-items:start; }
 .lane { background:var(--sunk); border:1px solid var(--line); border-radius:var(--r); display:flex; flex-direction:column; max-height:calc(100vh - 220px); min-height:180px; }
 .lane > header { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); background:var(--panel); border-radius:var(--r) var(--r) 0 0; }
 .lane > header h2 { font-size:15px; margin:0; }
@@ -134,7 +134,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 .cards { display:flex; flex-direction:column; gap:8px; padding:10px; overflow-y:auto; }
 .empty { color:var(--mute); font-size:14px; padding:8px 4px; }
 .lane[data-k=proc] { --k:var(--k-proc); } .lane[data-k=reg] { --k:var(--k-reg); }
-.lane[data-k=net] { --k:var(--k-net); } .lane[data-k=http] { --k:var(--k-http); }
+.lane[data-k=net] { --k:var(--k-net); } .lane[data-k=http] { --k:var(--k-http); } .lane[data-k=dns] { --k:var(--k-dns); }
 .card { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
 .card .meta { display:flex; justify-content:space-between; gap:8px; font-size:13px; }
 .card .meta b { color:var(--k); font-weight:650; }
@@ -169,6 +169,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 .why { white-space:pre-wrap; margin:0; }
 .busy { color:var(--mute); }
 
+@media (max-width:1500px) { .lanes { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media (max-width:1100px) { .lanes { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:820px) { .run { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:600px) { .lanes { grid-template-columns:minmax(0,1fr); } .lane { max-height:none; } .pair { grid-template-columns:minmax(0,1fr); } .status { width:100%; order:3; } }
@@ -278,6 +279,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
       <section class="lane" data-k="reg" aria-labelledby="h-reg"><header><span class="sw" aria-hidden="true"></span><h2 id="h-reg">Persistence</h2><span class="n" id="n-reg">0</span></header><div class="cards" id="row-reg"></div></section>
       <section class="lane" data-k="net" aria-labelledby="h-net"><header><span class="sw" aria-hidden="true"></span><h2 id="h-net">Network</h2><span class="n" id="n-net">0</span></header><div class="cards" id="row-net"></div></section>
       <section class="lane" data-k="http" aria-labelledby="h-http"><header><span class="sw" aria-hidden="true"></span><h2 id="h-http">HTTP</h2><span class="n" id="n-http">0</span></header><div class="cards" id="row-http"></div></section>
+      <section class="lane" data-k="dns" aria-labelledby="h-dns"><header><span class="sw" aria-hidden="true"></span><h2 id="h-dns">DNS</h2><span class="n" id="n-dns">0</span></header><div class="cards" id="row-dns"></div></section>
     </div>
   </section>
 
@@ -507,6 +509,7 @@ function clearView() { lastSig = ""; renderView({}); }
 const LANES = [
   ["proc", "No processes started yet."], ["reg", "No registry values set yet."],
   ["net", "No outside connections yet."], ["http", "No HTTP requests captured yet."],
+  ["dns", "No DNS lookups yet."],
 ];
 function renderView(v) {
   let total = 0;

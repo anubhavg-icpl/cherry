@@ -54,9 +54,12 @@ sudo ./cherry firewall -wan eth0 -net 192.168.222.0/24   # explicit
 
 This writes one nftables table, `inet cherry`, and enables IP forwarding. The
 guest can reach the internet but not your LAN; on the host it can only reach
-DHCP/DNS (libvirt's dnsmasq), the Cherry guest API (tcp/8000) and the capture
-proxy (tcp/8080). Guest HTTP and HTTPS (ports 80/443) are redirected to the
-proxy so they are recorded and decrypted.
+DHCP/DNS (libvirt's dnsmasq), the Cherry guest API (tcp/8000), the capture
+proxy (tcp/8080) and the DNS recorder (udp+tcp/8053). Guest HTTP and HTTPS
+(ports 80/443) are redirected to the proxy so they are recorded and decrypted;
+guest DNS (port 53, to any resolver) is redirected to the DNS recorder, which
+logs each lookup and passes it on to dnsmasq. Re-run `cherry firewall` after
+updating Cherry so new redirects are installed.
 
 Re-running replaces the table; `sudo ./cherry firewall -remove` deletes it. The
 rules do not survive a reboot: run the command again after booting.

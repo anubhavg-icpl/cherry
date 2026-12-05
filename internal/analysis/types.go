@@ -39,5 +39,6 @@ type View struct {
 	Proc     []Card     `json:"proc"`
 	Reg      []Card     `json:"reg"`
 	HTTP     []Card     `json:"http"`
+	DNS      []Card     `json:"dns"`
 	Tree     []ProcNode `json:"tree"`
 }

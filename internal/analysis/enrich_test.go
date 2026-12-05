@@ -256,3 +256,33 @@ func TestDetailIsLabelledRowsWithoutMarkdown(t *testing.T) {
 		t.Fatalf("http detail=%+v", v.HTTP[0].Detail)
 	}
 }
+
+// #17: a lookup becomes a DNS card with every answer in Details, and a
+// hostile Answers value (not a list) does not break the pass.
+func TestDNSLookupBecomesACardWithAllAnswers(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		ev(1000, "dns", `{"Name":"c2.evil.test","Type":"A","Rcode":"Success","Answers":["CNAME cdn.example","203.0.113.7"],"Client":"192.168.222.37","Protocol":"udp"}`),
+		ev(2000, "dns", `{"Name":"x.test","Type":"TXT","Rcode":"NameError","Answers":{"not":"a list"}}`),
+		ev(3000, "dns", `{"Name":"settings-win.data.microsoft.com","Type":"A","Rcode":"Success","Answers":[]}`),
+	}, 0)
+	if len(v.DNS) != 2 {
+		t.Fatalf("dns cards: %+v", v.DNS)
+	}
+	c := v.DNS[1] // newest first
+	if c.Kind != "dns" || c.Title != "DNS lookup" || c.Fields[0].Value != "c2.evil.test" ||
+		c.Fields[1].Value != "A · Success" || c.Fields[2].Value != "CNAME cdn.example, 203.0.113.7" {
+		t.Fatalf("card: %+v", c)
+	}
+	var answers []string
+	for _, d := range c.Detail {
+		if d.Group == "Answers" {
+			answers = append(answers, d.Value)
+		}
+	}
+	if len(answers) != 2 || answers[1] != "203.0.113.7" {
+		t.Fatalf("detail answers: %v", answers)
+	}
+	if v.DNS[0].Fields[2].Value != "none" {
+		t.Fatalf("hostile answers: %+v", v.DNS[0])
+	}
+}

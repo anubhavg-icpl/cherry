@@ -28,8 +28,8 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
 | `internal/agent` | guest logic; OS code only in `*_windows.go` behind `sources.go` interfaces |
 | `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
-| `internal/netguard` | listener filter: VM networks only on :8000 / :8080 |
-| `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/` |
+| `internal/netguard` | listener filter: VM networks only on :8000 / :8080 / tcp :8053 |
+| `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/`; `:8053` DNS recorder (`dns.go`) |
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply) |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists. Pure, no network |
@@ -58,7 +58,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 - **libvirt is optional at start** (`cmd/cherry/offline.go`): if it cannot be
   reached, the UI and replay still run and every VM action returns the
   connect error. New VM methods must be added to both `machines` and `offlineVM`.
-- **Bridge `cherry0`, ports 8000/8080** are keyed in `internal/config`,
+- **Bridge `cherry0`, ports 8000/8080/8053** are keyed in `internal/config`,
   `internal/firewall` and the VM network XML. The firewall must be applied
   after every boot or guest HTTP is not captured.
 - **The MITM CA is baked into the VM snapshot.** Deleting `config/ca/` means

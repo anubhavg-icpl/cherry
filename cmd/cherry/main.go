@@ -91,15 +91,17 @@ func run(root string) error {
 		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 	}
-	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
-		// Only record while a session runs: installs and idle guests also
-		// browse (Windows Update), and that noise belongs to no session.
+	// Only record while a session runs: installs and idle guests also
+	// browse and resolve (Windows Update), and that noise belongs to no session.
+	record := func(typ string, data []byte) error {
 		if _, active := store.Current(); !active {
 			return nil
 		}
 		_, err := store.Append(typ, data)
 		return err
-	})
+	}
+	proxy := capture.NewProxy(ca, record)
+	dns := &capture.DNSProxy{Upstream: capture.GuestResolver(machines.GuestNets), Sink: record, Logf: log.Printf}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
@@ -116,10 +118,20 @@ func run(root string) error {
 	if err != nil {
 		return fmt.Errorf("proxy listen: %w", err)
 	}
+	// DNS: UDP has no listener filter, so DNSProxy serves only clients
+	// GuestResolver maps to a VM network; TCP is also netguarded.
+	dnsUDP, err := net.ListenPacket("udp", ":"+strconv.Itoa(config.DNSPort))
+	if err != nil {
+		return fmt.Errorf("dns listen: %w", err)
+	}
+	dnsTCP, err := guardedListen(config.DNSPort, machines.GuestNets)
+	if err != nil {
+		return fmt.Errorf("dns listen: %w", err)
+	}
 	guestSrv := &http.Server{Handler: guest.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	uiSrv := &http.Server{Addr: cfg.UIAddr, Handler: ui, ReadHeaderTimeout: 10 * time.Second}
 
-	errc := make(chan error, 3)
+	errc := make(chan error, 5)
 	go func() {
 		if err := guestSrv.Serve(guestLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("guest api: %w", err)
@@ -127,9 +139,11 @@ func run(root string) error {
 	}()
 	go func() { errc <- serve("ui", uiSrv) }()
 	go func() { errc <- proxy.Serve(ctx, proxyLn) }()
+	go func() { errc <- dns.ServeUDP(ctx, dnsUDP) }()
+	go func() { errc <- dns.ServeTCP(ctx, dnsTCP) }()
 
 	url := "http://" + cfg.UIAddr
-	log.Printf("Cherry UI on %s, guest API on :%d and MITM proxy on :%d (VM networks only)", url, config.GuestPort, config.ProxyPort)
+	log.Printf("Cherry UI on %s, guest API on :%d, MITM proxy on :%d and DNS recorder on :%d (VM networks only)", url, config.GuestPort, config.ProxyPort, config.DNSPort)
 	if cfg.OpenUI {
 		_ = browser.OpenURL(url)
 	}

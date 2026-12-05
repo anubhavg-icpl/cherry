@@ -18,6 +18,8 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- DNS lane: every guest lookup, to any resolver, is recorded with its answers
+  by a host DNS recorder that the firewall redirects guest port 53 to (#17).
 - Run length with auto-stop: pick 1 to 10 minutes (or no limit), see the
   time left, add a minute while it runs (#16).
 - Cherry starts without libvirt: the UI and replay work, VM actions explain

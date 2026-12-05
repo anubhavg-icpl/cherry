@@ -12,6 +12,7 @@ Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One
 | Persistence | guest agent | Windows: Run/RunOnce, services, Winlogon and other autostart registry values. Linux: cron, systemd units, shell profiles, XDG autostart, `ld.so.preload`, SSH keys, sudoers |
 | Network | guest agent + GeoIP | outbound TCP connections with country, minus Microsoft and local noise |
 | HTTP(S) | host MITM proxy | method, URL, headers and body of every request, TLS decrypted |
+| DNS | host DNS recorder | every lookup (to any resolver) with its answers, over UDP and TCP |
 | Screen | libvirt | a screenshot every 3 seconds, scrubbable in replay |
 
 Each event can be sent to a local LLM (Ollama) for a second opinion.
@@ -42,7 +43,8 @@ Then follow [docs/GETSTARTED.md](docs/GETSTARTED.md) to create the VM, install t
  browser ── 127.0.0.1:5006 ── cherry ── libvirt ── KVM guest (Windows or Linux)
                                 │                    │  cherry-agent service
                                 │   :8000 guest API ─┘  posts telemetry
-                                └── :8080 MITM proxy ── guest HTTP(S), via nftables
+                                ├── :8080 MITM proxy ── guest HTTP(S), via nftables
+                                └── :8053 DNS recorder ─ guest DNS, via nftables
 ```
 
 - `cmd/cherry`: host binary (UI, guest API, proxy, `firewall` subcommand)

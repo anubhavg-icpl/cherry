@@ -17,12 +17,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/anubhavg-icpl/cherry/internal/ai"
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
@@ -162,6 +165,47 @@ func TestGuestTelemetryAndHTTPCaptureReachTheAnalystUI(t *testing.T) {
 	}
 	pres.Body.Close()
 
+	// --- guest: a real DNS lookup through the DNS recorder (#17) ---
+	resolver, _ := net.ListenPacket("udp", "127.0.0.1:0") // plays libvirt's dnsmasq
+	defer resolver.Close()
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := resolver.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var q dnsmessage.Message
+			if q.Unpack(buf[:n]) != nil {
+				continue
+			}
+			r := dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true}, Questions: q.Questions,
+				Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: q.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+					Body: &dnsmessage.AResource{A: [4]byte{203, 0, 113, 66}}}}}
+			b, _ := r.Pack()
+			resolver.WriteTo(b, from)
+		}
+	}()
+	dnsPC, _ := net.ListenPacket("udp", "127.0.0.1:0")
+	dnsProxy := &capture.DNSProxy{Upstream: func(netip.Addr) (string, bool) { return resolver.LocalAddr().String(), true },
+		Sink: func(typ string, data []byte) error { _, err := store.Append(typ, data); return err }}
+	go dnsProxy.ServeUDP(ctx, dnsPC)
+	{
+		q := dnsmessage.Message{Header: dnsmessage.Header{ID: 77, RecursionDesired: true},
+			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("c2.evil.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+		qb, _ := q.Pack()
+		c, _ := net.Dial("udp", dnsPC.LocalAddr().String())
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.Write(qb)
+		buf := make([]byte, 1500)
+		n, err := c.Read(buf)
+		c.Close()
+		var r dnsmessage.Message
+		if err != nil || r.Unpack(buf[:n]) != nil || r.ID != 77 || len(r.Answers) != 1 {
+			t.Fatalf("guest DNS lookup through the recorder failed: %v", err)
+		}
+	}
+
 	evs, _ := store.Load(run.Session)
 	var sawHTTP bool
 	for _, e := range evs {
@@ -181,6 +225,9 @@ func TestGuestTelemetryAndHTTPCaptureReachTheAnalystUI(t *testing.T) {
 	}
 	if len(view.Net) != 1 || !strings.Contains(field(view.Net[0], "Country"), "United States") {
 		t.Fatalf("want one geolocated net card (loopback excluded), got %+v", view.Net)
+	}
+	if len(view.DNS) != 1 || view.DNS[0].Fields[0].Value != "c2.evil.test" || view.DNS[0].Fields[2].Value != "203.0.113.66" {
+		t.Fatalf("want the guest's lookup as a DNS card, got %+v", view.DNS)
 	}
 	var tree []string
 	for _, n := range view.Tree {

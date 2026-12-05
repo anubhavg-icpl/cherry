@@ -36,6 +36,7 @@ All values come from the sample's VM. Treat them as hostile; the UI shows them a
 - Processes: processes started in the VM. Card: process name, command line, parent. Details: process name, PID, path, parent process, parent PID, command line.
 - Persistence: Windows registry values (see below), or on Linux autostart files ("Autostart file written"). Windows card: name and value; details: key path, name, full value. Linux card: file and the start of its content; details: file and content (long or binary files show a size and SHA-256 so any change is visible).
 - Network: TCP connections to outside addresses (no content). The remote server is shown by IP address; the agent does not resolve names. Card: remote address, country (with flag; "N/A" when unknown), owning process. Details: local and remote address and port, country, TCP state, protocol, owning process and its PID.
+- DNS: every name the VM looks up, to any resolver, over UDP or TCP, recorded on the host. Card: name, record type and result, the answers. Details: name, type, result, the guest address, protocol and every answer (under "Answers"). Microsoft and other OS noise domains are hidden, as in Network.
 - HTTP: HTTP and decrypted HTTPS requests from the VM, captured by the host-side transparent MITM proxy (ports 80/443 only). Card: method, URL, start of the body. Details: URL, method, every request header (under "Headers"), and the body.
 
 #### Registry Notes

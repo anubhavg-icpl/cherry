@@ -237,6 +237,10 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 				if c, ok := e.netCard(o, at); ok {
 					v.Net = append(v.Net, c)
 				}
+			case "dns":
+				if !fqdnExcluded(o.get("Name")) {
+					v.DNS = append(v.DNS, dnsCard(o, at))
+				}
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
 					v.HTTP = append(v.HTTP, httpCard(o, at))
@@ -244,7 +248,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			}
 		}
 	}
-	v.Proc, v.Reg, v.Net, v.HTTP = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP)
+	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
 	flatten(tree, 0, baseline, &v.Tree)
 	return v
 }
@@ -398,6 +402,41 @@ func (e *Enricher) netCard(o obj, at int64) (Card, bool) {
 		},
 		Summary: summary(o),
 	}, true
+}
+
+// dnsCard: one lookup recorded by capture.DNSProxy (fields: DNSEvent).
+// The answer list is shown in full in Details; the card keeps the first ones.
+func dnsCard(o obj, at int64) Card {
+	var arr []json.RawMessage
+	_ = json.Unmarshal(o.raw("Answers"), &arr) // guest data: anything else means no answers
+	var answers []string
+	for _, a := range arr {
+		answers = append(answers, str(a))
+	}
+	shown := "none"
+	if len(answers) > 0 {
+		shown = trunc(strings.Join(answers, ", "), cardValueMax)
+	}
+	detail := []KV{
+		{Key: "Name", Value: o.or("Name", "N/A")},
+		{Key: "Type", Value: o.or("Type", "N/A")},
+		{Key: "Result", Value: o.or("Rcode", "N/A")},
+		{Key: "Client", Value: o.or("Client", "N/A")},
+		{Key: "Protocol", Value: o.or("Protocol", "N/A")},
+	}
+	for _, a := range answers {
+		detail = append(detail, KV{Key: "Answer", Value: a, Group: "Answers"})
+	}
+	return Card{
+		Kind: "dns", At: at, Title: "DNS lookup",
+		Fields: []KV{
+			{Key: "Name", Value: o.or("Name", "Unknown")},
+			{Key: "Type", Value: o.or("Type", "?") + " · " + o.or("Rcode", "?")},
+			{Key: "Answers", Value: shown},
+		},
+		Detail:  detail,
+		Summary: summary(o),
+	}
 }
 
 func httpCard(o obj, at int64) Card {

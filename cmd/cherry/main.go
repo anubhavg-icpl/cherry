@@ -102,9 +102,17 @@ func run(root string) error {
 	}
 	proxy := capture.NewProxy(ca, record)
 	dns := &capture.DNSProxy{Upstream: capture.GuestResolver(machines.GuestNets), Sink: record, Logf: log.Printf}
+	fwCheck := func() error {
+		return firewall.Check(firewall.StampPath, firewall.Config{Bridge: config.Bridge,
+			GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort})
+	}
+	if err := fwCheck(); err != nil {
+		log.Printf("WARNING: %v. Samples will not run until then.", err)
+	}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
+		Firewall: fwCheck,
 	})
 	defer ui.Close()
 

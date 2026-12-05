@@ -530,3 +530,32 @@ func TestBadRunLimitIsRefusedBeforeTheVMStarts(t *testing.T) {
 		t.Fatal("VM started with a bad limit")
 	}
 }
+
+// #23: without the capture firewall a sample must not run (the guest would
+// have the LAN and nothing would be recorded); the page is told why.
+func TestNoSampleRunsWithoutTheFirewall(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	fwErr := errors.New("the capture firewall is not applied: run `sudo cherry firewall`")
+	e.srv.d.Firewall = func() error { return fwErr }
+	rec := e.do(upload(t, "win11", "s.zip", []byte("z")))
+	if rec.Code != http.StatusPreconditionFailed || !strings.Contains(rec.Body.String(), "sudo cherry firewall") {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	if e.vm.runs.Load() != 0 {
+		t.Fatal("VM started without the firewall")
+	}
+	if _, err := os.Stat(e.cfg.CurrentZip()); !os.IsNotExist(err) {
+		t.Fatal("sample was written although the run was refused")
+	}
+	var st struct {
+		FirewallError string `json:"firewall_error"`
+	}
+	json.Unmarshal(e.do(httptest.NewRequest("GET", "/api/state", nil)).Body.Bytes(), &st)
+	if st.FirewallError != fwErr.Error() {
+		t.Fatalf("state: %+v", st)
+	}
+	fwErr = nil
+	if rec := e.do(upload(t, "win11", "s.zip", []byte("z"))); rec.Code != 200 {
+		t.Fatalf("run after applying: %d %s", rec.Code, rec.Body)
+	}
+}

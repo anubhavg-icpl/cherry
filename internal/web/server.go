@@ -56,7 +56,7 @@ type Classifier interface {
 	Classify(ctx context.Context, summary string) (malicious bool, explanation string, err error)
 }
 
-// Deps is everything New needs; all fields except Logf are required.
+// Deps is everything New needs; all fields except Logf and Firewall are required.
 type Deps struct {
 	Cfg            config.Config
 	Store          *session.Store
@@ -65,6 +65,9 @@ type Deps struct {
 	AI             Classifier
 	InstallCommand func(osName, hostIP string) string
 	Logf           func(string, ...any)
+	// Firewall reports why the capture firewall is not in place (nil error =
+	// in place). A sample never runs without it (#23); nil skips the check.
+	Firewall func() error
 }
 
 // Server implements http.Handler.
@@ -222,7 +225,18 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		ms := max(deadline.Sub(s.now()).Milliseconds(), 0)
 		remaining = &ms
 	}
-	writeJSON(w, 200, map[string]any{"running": running, "os": osName, "session": id, "last_seen": seen, "remaining_ms": remaining})
+	fw := ""
+	if err := s.firewallErr(); err != nil {
+		fw = err.Error()
+	}
+	writeJSON(w, 200, map[string]any{"running": running, "os": osName, "session": id, "last_seen": seen, "remaining_ms": remaining, "firewall_error": fw})
+}
+
+func (s *Server) firewallErr() error {
+	if s.d.Firewall == nil {
+		return nil
+	}
+	return s.d.Firewall()
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {

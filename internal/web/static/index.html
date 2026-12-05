@@ -12,7 +12,7 @@
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
-  #exp-json #exp-html #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
+  #exp-json #exp-html #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -244,6 +244,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
           <span class="hint" id="sample-hint">A .zip archive. It is extracted to the guest's Desktop/temp folder (on Linux, made executable for you).</span>
           <span class="err" id="sample-err" role="alert"></span>
         </div>
+        <p class="notice" id="fw-warn" role="alert" hidden></p>
         <div class="actions">
           <button class="btn primary" id="b-run">Run sample</button>
           <button class="btn stop" id="b-stop">Stop VM</button>
@@ -440,6 +441,9 @@ async function refreshState() {
   try { state = await api("GET", "/api/state"); } catch (_) { return; }
   stateAt = Date.now();
   paintStatus(); paintTimer();
+  const fw = $("fw-warn");
+  fw.hidden = !state.firewall_error;
+  fw.textContent = state.firewall_error ? "Samples cannot run: " + state.firewall_error + "." : "";
   if (wasRunning && !state.running) loadSessions(); // stopped by the run timer
 }
 // The server sends time left, not a clock time: no skew between host and page.

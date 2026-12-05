@@ -31,7 +31,7 @@ The host must be Linux with KVM and libvirt.
 
 ```sh
 just build                     # ./cherry, bin/cherry-agent.exe and bin/cherry-agent-linux
-sudo ./cherry firewall         # isolate the guest network (re-run after reboot)
+sudo ./cherry firewall -install-unit   # isolate the guest network, now and at every boot
 ./cherry                       # UI on http://127.0.0.1:5006
 ```
 

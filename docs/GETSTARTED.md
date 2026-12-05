@@ -58,11 +58,29 @@ DHCP/DNS (libvirt's dnsmasq), the Cherry guest API (tcp/8000), the capture
 proxy (tcp/8080) and the DNS recorder (udp+tcp/8053). Guest HTTP and HTTPS
 (ports 80/443) are redirected to the proxy so they are recorded and decrypted;
 guest DNS (port 53, to any resolver) is redirected to the DNS recorder, which
-logs each lookup and passes it on to dnsmasq. Re-run `cherry firewall` after
-updating Cherry so new redirects are installed.
+logs each lookup and passes it on to dnsmasq.
 
-Re-running replaces the table; `sudo ./cherry firewall -remove` deletes it. The
-rules do not survive a reboot: run the command again after booting.
+The kernel forgets the rules at every reboot. To have them applied at boot,
+install the systemd unit once (it applies the rules now as well):
+
+```bash
+sudo ./cherry firewall -install-unit   # writes and enables cherry-firewall.service
+sudo ./cherry firewall -remove-unit    # disables and deletes it, and removes the rules
+```
+
+The unit runs this `cherry` binary by its full path, so reinstall the unit if
+you move the binary. The WAN interface is detected again at each boot unless
+you passed `-wan`.
+
+Cherry will not run a sample while the rules are missing: the Run tab says so
+and how to fix it. It knows from `/run/cherry/firewall.json`, which `cherry
+firewall` writes and `/run` loses at every reboot, together with the rules.
+After updating Cherry it may ask you to apply the rules again, when the update
+changed them. A tool that flushes nftables later (`nft flush ruleset`, a
+firewalld reload) removes the rules without Cherry noticing: re-run `sudo
+./cherry firewall` after doing that.
+
+Re-running replaces the table; `sudo ./cherry firewall -remove` deletes it.
 
 ## Get a Windows ISO
 

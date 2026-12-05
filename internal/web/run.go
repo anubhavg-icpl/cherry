@@ -10,6 +10,8 @@
 //     reader can't look ahead, and the OS must be validated before any bytes
 //     hit disk. The page appends fields in that order.
 //   - Stop never waits on the VM: VM.Stop runs in its own goroutine.
+//   - No sample runs without the capture firewall (#23): checked before the
+//     upload is read, so a refused run costs nothing.
 //   - Run limit (#16): an optional "duration" form field (seconds, between
 //     os and sample) arms a timer that stops the run through stopRun, the
 //     same path as the Stop button. The timer is bound to its session id so a
@@ -52,6 +54,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	if err := s.firewallErr(); err != nil {
+		writeErr(w, http.StatusPreconditionFailed, "will not run a sample: "+err.Error())
+		return
+	}
 	osName, dur, upName, err := s.receiveUpload(r)
 	if err != nil {
 		code := 500

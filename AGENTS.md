@@ -12,7 +12,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 |---|---|
 | Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
 | Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional) |
-| Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove]` |
+| Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
 | Browser e2e | `just e2e` (needs Chromium/Chrome; saves step screenshots) |
 | CI | `.github/workflows/ci.yml` runs the gate + build on every push and PR |
@@ -30,7 +30,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
 | `internal/netguard` | listener filter: VM networks only on :8000 / :8080 / tcp :8053 |
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/`; `:8053` DNS recorder (`dns.go`) |
-| `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply) |
+| `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply); `/run` stamp + boot unit |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
@@ -60,8 +60,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
   reached, the UI and replay still run and every VM action returns the
   connect error. New VM methods must be added to both `machines` and `offlineVM`.
 - **Bridge `cherry0`, ports 8000/8080/8053** are keyed in `internal/config`,
-  `internal/firewall` and the VM network XML. The firewall must be applied
-  after every boot or guest HTTP is not captured.
+  `internal/firewall` and the VM network XML. Runs are refused until
+  `cherry firewall` has written `/run/cherry/firewall.json` (stamp.go).
+  **Changing what `Ruleset` installs means bumping `firewall.RulesVersion`**,
+  or upgraded hosts keep running with the old rules.
 - **The MITM CA is baked into the VM snapshot.** Deleting `config/ca/` means
   re-running the agent install in the guest and re-taking "Save snapshot".
 - **The UI refuses other sites** (`web.Server.ServeHTTP`): Host must be an IP

@@ -18,6 +18,10 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- The firewall survives reboots: `cherry firewall -install-unit` installs a
+  systemd unit that applies it at boot. Cherry refuses to run a sample while
+  the rules are missing or from an older version, and the Run tab says how
+  to fix it (#23).
 - Sessions can be named, tagged and deleted (Edit… beside the session
   picker); the picker shows names and tags. Deleting removes the log, the
   labels and the screenshots, and is refused for the running session (#22).

@@ -259,13 +259,18 @@ func verdictOf(lanes ...[]Card) Verdict {
 	for _, id := range ids {
 		v.Reasons = append(v.Reasons, id+" "+names[id]+": "+seen[id].why)
 	}
-	switch {
-	case v.Score >= scoreMalicious:
-		v.Level = "malicious"
-	case v.Score >= scoreSuspicious:
-		v.Level = "suspicious"
-	}
+	v.Level = levelOf(v.Score)
 	return v
+}
+
+func levelOf(score int) string {
+	switch {
+	case score >= scoreMalicious:
+		return "malicious"
+	case score >= scoreSuspicious:
+		return "suspicious"
+	}
+	return "none"
 }
 
 var weights = func() map[string]int {

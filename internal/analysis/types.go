@@ -27,6 +27,8 @@ type Card struct {
 	// Download is the SHA-256 of host-stored content for this card (file
 	// cards whose bytes the guest uploaded, #18); "" = nothing to download.
 	Download string `json:"download,omitempty"`
+	// Yara: the analyst's YARA rules that matched this file's content (#31).
+	Yara []YaraMatch `json:"yara,omitempty"`
 }
 
 // ProcNode is one row of the flattened process tree (pre-order walk).

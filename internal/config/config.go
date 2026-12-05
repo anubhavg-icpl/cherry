@@ -80,7 +80,9 @@ func (c Config) Countries() string               { return c.p("db", "countries.j
 func (c Config) MsftCSV() string                 { return c.p("db", "msft-public-ips.csv") }
 func (c Config) DisksDir() string                { return c.p("disks") }
 func (c Config) NetConfig() string               { return c.p("config", "net.json") }
-func (c Config) CADir() string                   { return c.p("config", "ca") } // MITM root CA, generated on first run
+func (c Config) CADir() string                   { return c.p("config", "ca") }        // MITM root CA, generated on first run
+func (c Config) YaraDir() string                 { return c.p("rules", "yara") }       // the analyst's YARA rules, any layout (#31)
+func (c Config) YaraCompiled() string            { return c.p("config", "yara.yarc") } // YaraDir compiled at startup
 // AgentExe is the Windows guest agent served at /agent.exe; `just build` makes it.
 func (c Config) AgentExe() string { return c.p("bin", "cherry-agent.exe") }
 

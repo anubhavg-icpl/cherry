@@ -109,6 +109,19 @@ func TestRealCherryOnLibvirtEndToEnd(t *testing.T) {
 		os.MkdirAll(filepath.Join(root, "db"), 0o755)
 		os.WriteFile(filepath.Join(root, "db", f), b, 0o644)
 	}
+	// #31: an analyst's YARA rule, for the TeamPCP dropper the sample drops.
+	// Cherry compiles rules/yara at startup when YARA-X's yr is on PATH.
+	_, yrErr := exec.LookPath("yr")
+	os.MkdirAll(filepath.Join(root, "rules", "yara"), 0o755)
+	os.WriteFile(filepath.Join(root, "rules", "yara", "teampcp.yar"), []byte(`rule TeamPCP_Sysmon_Dropper : linux persistence {
+  meta:
+    description = "TeamPCP sysmon.py second-stage dropper (Atomic Red Team T1543.002)"
+  strings:
+    $a = "pglog_path"
+    $b = "start_new_session=True"
+  condition:
+    all of them
+}`), 0o644)
 	cherry := filepath.Join(root, "cherry")
 	for _, b := range []struct {
 		out, pkg string
@@ -462,6 +475,14 @@ subprocess.Popen([pglog_path], start_new_session=True)
 			return has(v.Reg, func(c analysis.Card) bool {
 				return field(c, "File") == "/home/"+vmUser+"/.config/systemd/user/sysmon.service"
 			}) != nil
+		},
+		"YARA on the dropped sysmon.py": func() bool {
+			if yrErr != nil {
+				return true // no yr here: nothing to scan with
+			}
+			return has(v.File, func(c analysis.Card) bool {
+				return strings.HasSuffix(field(c, "Path"), "/sysmon.py") && len(c.Yara) > 0 && c.Yara[0].Rule == "TeamPCP_Sysmon_Dropper"
+			}) != nil && strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA TeamPCP_Sysmon_Dropper")
 		},
 		"T1543.002 second stage /tmp/pglog": func() bool {
 			return has(v.File, func(c analysis.Card) bool { return field(c, "Path") == "/tmp/pglog" && c.Download != "" }) != nil

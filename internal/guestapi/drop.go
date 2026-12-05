@@ -85,16 +85,21 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	final := filepath.Join(dir, sum)
+	fresh := false
 	if _, err := os.Stat(final); errors.Is(err, os.ErrNotExist) {
 		if err := os.Rename(tmp.Name(), final); err != nil {
 			s.fail(w, err)
 			return
 		}
+		fresh = true
 	}
 	b, _ := json.Marshal(DropEvent{SHA256: sum, Size: n, Path: guestPath})
 	if _, err := s.Store.Append("drop", b); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if fresh && s.ScanDrop != nil {
+		s.ScanDrop(final, sum) // after "drop" is recorded, so a match never precedes its file
 	}
 	text(w, []byte("Data received"))
 }

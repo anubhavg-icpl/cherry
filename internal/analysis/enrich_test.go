@@ -322,3 +322,43 @@ func TestFileCardsOfferDownloadOnlyForStoredContent(t *testing.T) {
 		}
 	}
 }
+
+// #31: YARA matches join the file card of the same content (field, Details
+// rows, the matches) and the verdict: one rule suspicious, two malicious;
+// replaying to before the scan shows neither.
+func TestYaraMatchesMarkTheFileAndRaiseTheVerdict(t *testing.T) {
+	h := strings.Repeat("cd", 32)
+	evs := []session.Event{
+		ev(1000, "file", `[{"Action":"created","Path":"/home/u/Desktop/temp/loader","Size":10,"SHA256":"`+h+`"}]`),
+		ev(2000, "drop", `{"SHA256":"`+h+`","Size":10,"Path":"/home/u/Desktop/temp/loader"}`),
+		ev(2100, "yara", `{"SHA256":"`+h+`","Matches":[{"rule":"Mirai_Loader","tags":["linux","botnet"],"description":"Mirai loader strings","author":"x"}]}`),
+	}
+	v := enricher(t).Build(evs, 0)
+	if len(v.File) != 1 || len(v.File[0].Yara) != 1 {
+		t.Fatalf("file card: %+v", v.File)
+	}
+	c := v.File[0]
+	last := c.Fields[len(c.Fields)-1]
+	if last.Key != "YARA" || last.Value != "Mirai_Loader" || !strings.Contains(c.Summary, "YARA: Mirai_Loader") {
+		t.Fatalf("YARA field: %+v %q", c.Fields, c.Summary)
+	}
+	var row KV
+	for _, d := range c.Detail {
+		if d.Group == "YARA" {
+			row = d
+		}
+	}
+	if row.Key != "Mirai_Loader" || !strings.Contains(row.Value, "Mirai loader strings [linux, botnet]") {
+		t.Fatalf("YARA details: %+v", c.Detail)
+	}
+	if v.Verdict.Level != "suspicious" || !strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA Mirai_Loader: Mirai loader strings") {
+		t.Fatalf("one rule: %+v", v.Verdict)
+	}
+	evs = append(evs, ev(2200, "yara", `{"SHA256":"`+h+`","Matches":[{"rule":"Mirai_Loader"},{"rule":"Generic_Botnet"}]}`))
+	if lv := enricher(t).Build(evs, 0).Verdict.Level; lv != "malicious" {
+		t.Fatalf("two rules: %s", lv)
+	}
+	if b := enricher(t).Build(evs, 2050); len(b.File[0].Yara) != 0 || b.Verdict.Level != "none" {
+		t.Fatalf("before the scan: %+v %+v", b.File[0], b.Verdict)
+	}
+}

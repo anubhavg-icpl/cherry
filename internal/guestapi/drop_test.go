@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/anubhavg-icpl/cherry/internal/session"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -82,3 +84,33 @@ func TestDropQuotasBoundWhatTheGuestCanStore(t *testing.T) {
 }
 
 func hexN(i int) string { return hex.EncodeToString([]byte{byte(i >> 8), byte(i)}) }
+
+// #31: each distinct content is scanned once, from its stored file, after
+// its "drop" event is recorded; the same bytes at another path are not
+// scanned again (their matches are keyed by hash).
+func TestEachNewDropIsScannedOnce(t *testing.T) {
+	dir := t.TempDir()
+	st := session.NewStore(filepath.Join(dir, "sessions"))
+	var scanned []string
+	s := &Server{Store: st, DropsDir: func(id string) string { return filepath.Join(dir, "drops", id) },
+		ScanDrop: func(path, sha string) {
+			b, _ := os.ReadFile(path)
+			evs, _ := st.Load(mustCurrent(st))
+			if sum(b) != sha || len(evs) == 0 || evs[len(evs)-1].Type != "drop" {
+				t.Errorf("scan of %s: content %q, last event %+v", sha, b, evs)
+			}
+			scanned = append(scanned, sha)
+		}}
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	st.Start()
+	for _, p := range []string{"/tmp/a", "/tmp/copy-of-a"} {
+		postDrop(t, ts.URL, p, []byte("ELF payload"))
+	}
+	postDrop(t, ts.URL, "/tmp/b", []byte("other"))
+	if len(scanned) != 2 || scanned[0] != sum([]byte("ELF payload")) || scanned[1] != sum([]byte("other")) {
+		t.Fatalf("scanned %v", scanned)
+	}
+}
+
+func mustCurrent(st *session.Store) string { id, _ := st.Current(); return id }

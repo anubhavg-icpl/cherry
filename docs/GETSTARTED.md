@@ -9,6 +9,13 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
 
 - Go 1.27+ and git
 - KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
+- Optional: YARA-X's `yr` on PATH (a single static binary from
+  https://github.com/VirusTotal/yara-x/releases; check its sha256 against
+  the release), to scan every dropped file with your YARA rules. Put the
+  rules (`.yar`/`.yara`, any folders) in `rules/yara/` in the Cherry folder,
+  e.g. a clone of https://github.com/Neo23x0/signature-base, and restart
+  Cherry: they are compiled at startup, and files that do not parse are
+  skipped.
 - Optional: Wireshark's `dumpcap`, for a packet capture of every run
   (`wireshark-cli` on Arch, `wireshark-common` on Debian/Ubuntu); your user
   must be in the `wireshark` group (`sudo usermod -aG wireshark "$USER"`,

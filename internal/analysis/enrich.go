@@ -220,11 +220,23 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 
 	// Stored drops (guestapi "drop" events) arrive after their file event:
 	// collect them first so the file card can offer the download.
+	// YARA matches (#31, host-written "yara" events {"SHA256","Matches"})
+	// likewise follow their drop.
 	stored := map[string]bool{}
+	yara := map[string][]YaraMatch{}
 	for _, ev := range events {
-		if ev.Type == "drop" && (until == 0 || ev.TS <= until) {
+		if until > 0 && ev.TS > until {
+			continue
+		}
+		switch ev.Type {
+		case "drop":
 			for _, o := range objects(ev.Data) {
 				stored[o.get("SHA256")] = true
+			}
+		case "yara":
+			var y YaraEvent
+			if json.Unmarshal(ev.Data, &y) == nil && y.SHA256 != "" {
+				yara[y.SHA256] = y.Matches
 			}
 		}
 	}
@@ -240,6 +252,9 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		}
 		if ev.Type == "sample" { // host-written hashes (internal/sample), not guest data
 			v.Sample = ev.Data
+			continue
+		}
+		if ev.Type == "yara" { // host-written, joined onto file cards above
 			continue
 		}
 		for _, o := range objects(ev.Data) {
@@ -268,6 +283,9 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 				if h := o.get("SHA256"); h != "" && stored[h] {
 					c.Download = h
 				}
+				if ms := yara[o.get("SHA256")]; len(ms) > 0 {
+					c = withYara(c, ms)
+				}
 				v.File = append(v.File, c)
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
@@ -279,7 +297,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
 	v.File = reverse(v.File)
 	flatten(tree, 0, baseline, &v.Tree)
-	v.Verdict = verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File)
+	v.Verdict = withYaraVerdict(verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File), v.File)
 	return v
 }
 

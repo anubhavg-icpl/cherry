@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,6 +41,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/session"
 	"github.com/anubhavg-icpl/cherry/internal/vm"
 	"github.com/anubhavg-icpl/cherry/internal/web"
+	"github.com/anubhavg-icpl/cherry/internal/yarascan"
 )
 
 func main() {
@@ -92,6 +94,7 @@ func run(root string) error {
 		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir, Logf: log.Printf,
 	}
+	guest.ScanDrop = yaraScanner(cfg, store)
 	// Only record while a session runs: installs and idle guests also
 	// browse and resolve (Windows Update), and that noise belongs to no session.
 	record := func(typ string, data []byte) error {
@@ -211,6 +214,47 @@ func serve(name string, s *http.Server) error {
 // qemu-img ships with qemu (already needed to run VMs); vncviewer is only the
 // optional live display (screenshots come from libvirt); the agent is only
 // needed when installing a guest.
+// yaraScanner compiles the analyst's rules (config.YaraDir) with YARA-X's
+// `yr` and returns the drop hook that records matches as "yara" events
+// (#31); nil when yr or rules are missing (logged, runs work without).
+func yaraScanner(cfg config.Config, store *session.Store) func(path, sum string) {
+	exe, err := exec.LookPath("yr")
+	if err != nil {
+		log.Printf("warning: yr (YARA-X) not on PATH: dropped files are not scanned with YARA")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	n, err := yarascan.Compile(ctx, exe, cfg.YaraDir(), cfg.YaraCompiled())
+	switch {
+	case err != nil:
+		log.Printf("warning: YARA rules in %s did not compile: %v", cfg.YaraDir(), err)
+		return nil
+	case n == 0:
+		log.Printf("YARA: no rules in %s; put .yar files there to scan dropped files", cfg.YaraDir())
+		return nil
+	}
+	log.Printf("YARA: %d rule files compiled from %s", n, cfg.YaraDir())
+	sc := yarascan.Scanner{Exe: exe, Compiled: cfg.YaraCompiled()}
+	return func(path, sum string) {
+		ms, err := sc.Scan(context.Background(), path)
+		if err != nil {
+			log.Printf("yara: %s: %v", sum, err)
+			return
+		}
+		if len(ms) == 0 {
+			return
+		}
+		b, _ := json.Marshal(struct {
+			SHA256  string
+			Matches []yarascan.Match
+		}{sum, ms})
+		if _, err := store.Append("yara", b); err != nil {
+			log.Printf("yara: record %s: %v", sum, err)
+		}
+	}
+}
+
 func checkRequirements(cfg config.Config, lookPath func(string) (string, error)) (warnings []string, err error) {
 	if _, err := lookPath("qemu-img"); err != nil {
 		return nil, fmt.Errorf("missing required command \"qemu-img\" on PATH (install qemu)")

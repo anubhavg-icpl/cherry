@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- YARA scanning (#31): every file the guest uploads is matched against the
+  analyst's rules in `rules/yara/` (any layout: own rules, signature-base,
+  YARA Forge) with YARA-X's `yr`, compiled once at startup. Matches show on
+  the file card (field and Details) and count towards the verdict: one rule
+  suspicious, two malicious.
 - Offline runs, "Network: Offline: fake internet" (#34): nothing leaves the
   VM network. The VM's libvirt nwfilter lets the guest reach only the host;
   the DNS recorder answers every lookup with the host's address and the

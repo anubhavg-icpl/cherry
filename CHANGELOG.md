@@ -18,6 +18,9 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- MITRE ATT&CK tags on cards from explainable rules (persistence, execution,
+  defence evasion, recovery inhibition, discovery, C2 signs) and a session
+  verdict with one reason per technique (#20).
 - DNS lane: every guest lookup, to any resolver, is recorded with its answers
   by a host DNS recorder that the firewall redirects guest port 53 to (#17).
 - Run length with auto-stop: pick 1 to 10 minutes (or no limit), see the

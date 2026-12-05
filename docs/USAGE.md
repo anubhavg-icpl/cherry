@@ -29,7 +29,11 @@ Notes:
 The header always says what is happening: which VM is running and when the guest agent last checked in, or which session you are replaying.
 
 ### Activity
-Four lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).
+At the top, the **verdict**: "Malicious activity", "Suspicious activity" or "No threats detected by the rules", with one reason per MITRE ATT&CK technique seen (for example `T1547.001 Registry Run Keys / Startup Folder: registry value upd = C:\x.exe`). It covers the cards shown, so in replay it follows the time slider. The rules are simple and explainable (`internal/analysis/attack.go`): treat the verdict as triage, and no tags as "not detected", not "clean".
+
+Cards that match a rule carry technique chips (hover for the name and the evidence; Details lists them under "MITRE ATT&CK").
+
+Five lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).
 
 All values come from the sample's VM. Treat them as hostile; the UI shows them as plain text only.
 

@@ -339,6 +339,15 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		}
 	}
 
+	// Step 4b (#20): the Run key card carries its ATT&CK chip and the
+	// verdict banner names it as a reason.
+	if err := chromedp.Do(bctx,
+		waitJS(`[...document.querySelectorAll("#row-reg .card .tag")].some(t => t.textContent === "T1547.001")`),
+		waitJS(`!document.getElementById("verdict").hidden && document.getElementById("verdict-reasons").textContent.includes("T1547.001 Registry Run Keys")`),
+	); err != nil {
+		t.Fatalf("ATT&CK tags / verdict not shown: %v (verdict %q)", err, text("verdict"))
+	}
+
 	// Step 5: process tree tab shows the sample under explorer.
 	if err := chromedp.Do(bctx,
 		tab("tree"),

@@ -10,6 +10,8 @@
 // mutex fix both the data loss and the O(n) rewrite. Files are ordered by ts
 // because Append is serialised and time is read under the lock.
 //
+// Labels live beside the log in <uuid>.meta.json (meta.go).
+//
 // Invariant: Store is the ONLY writer of session files. Every guest POST and
 // every MITM capture goes through Append.
 package session
@@ -41,6 +43,7 @@ type Event struct {
 type Info struct {
 	ID      string    `json:"id"`
 	ModTime time.Time `json:"mod_time"`
+	Meta              // analyst labels (meta.go)
 }
 
 // ErrNoSession is returned by Append when no session has ever been started.
@@ -175,7 +178,7 @@ func (s *Store) List() ([]Info, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, Info{ID: id, ModTime: fi.ModTime()})
+		out = append(out, Info{ID: id, ModTime: fi.ModTime(), Meta: s.readMeta(id)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
 	return out, nil

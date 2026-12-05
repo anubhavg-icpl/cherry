@@ -195,6 +195,10 @@ this needs `xdg-open` (package xdg-utils), present on desktop installs.
   `win11_cherry`, `linux-deb_cherry`, `linux-rpm_cherry`), set
   `listen='127.0.0.1'` on the `<graphics type='vnc'>` line, and save; it
   applies from the next start.
+- **Create VM fails with an unsupported machine type `pc-q35-6.2`:** VMs
+  created by older Cherry versions pin that type, which newer QEMU releases
+  drop. New VMs get the current type automatically; recreate the VM (delete
+  it and its disk in `disks/`, then Create VM again).
 - **HTTPS certificate warnings in the VM:** the Cherry CA is not trusted. Re-run
   the install command as administrator. The CA lives on the host in
   `config/ca/` and is created on first start. If you delete it, re-run the

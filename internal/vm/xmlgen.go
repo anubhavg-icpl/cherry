@@ -8,6 +8,11 @@
 //   - Networks attach to config.Bridge and are NAT; the DHCP pool is
 //     .2 .. broadcast-1 so the host keeps .1 (or whatever IP was chosen).
 //   - Every interpolated string goes through esc: ISO paths are user input.
+//   - machine='q35' is the unversioned alias ON PURPOSE: libvirt resolves it
+//     to the installed QEMU's newest pc-q35-X.Y when the domain is defined
+//     and stores that, so a VM keeps one machine type for life (its internal
+//     snapshot's RAM state needs it). A pinned version (it was pc-q35-6.2)
+//     is deprecated and then removed by newer QEMUs, failing Create VM.
 package vm
 
 import (
@@ -31,7 +36,7 @@ var domainTmpl = template.Must(template.New("domain").Funcs(funcs).Parse(`<domai
   <name>{{esc .Name}}</name>
   <memory unit='MiB'>{{.MemoryMB}}</memory>
   <vcpu placement='static'>{{.VCPUs}}</vcpu>
-  <os><type arch='x86_64' machine='pc-q35-6.2'>hvm</type></os>
+  <os><type arch='x86_64' machine='q35'>hvm</type></os>
   <features><acpi/><apic/><vmport state='off'/></features>
   <kvm><hidden state='on'/></kvm>
   <cpu mode='host-passthrough' check='partial'>

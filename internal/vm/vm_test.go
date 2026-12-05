@@ -222,7 +222,7 @@ func TestDomainXMLHasFixedVNCPortAndBridgeNetwork(t *testing.T) {
 	for _, want := range []string{
 		"port='5901'", "autoport='no'", "listen='127.0.0.1'", "<source network='win10_network'/>",
 		"model type='e1000e'", "<hidden state='on'/>", "mode='host-passthrough'",
-		"machine='pc-q35-6.2'", "/i/a&amp;b.iso",
+		"machine='q35'", "/i/a&amp;b.iso",
 	} {
 		if !strings.Contains(x, want) {
 			t.Errorf("domain XML missing %s", want)

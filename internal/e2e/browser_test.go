@@ -494,6 +494,28 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	if res != nil {
 		res.Body.Close()
 	}
+	// Step 10 (#22): name and tag the replayed session from the Edit dialog,
+	// then delete it (two clicks); it leaves the picker and the disk.
+	if err := chromedp.Do(bctx,
+		chromedp.Click(chromedp.ID("b-meta")),
+		chromedp.WaitVisible(chromedp.ID("m-name")),
+		chromedp.SetValue(chromedp.ID("m-name"), "Beacon <b>test</b>"),
+		chromedp.SetValue(chromedp.ID("m-tags"), "C2, dropper"),
+		chromedp.Click(chromedp.ID("m-save")),
+		waitJS(`document.getElementById("replay").selectedOptions[0].textContent.startsWith("Beacon <b>test</b> (") &&
+			document.getElementById("replay").selectedOptions[0].textContent.endsWith("[c2, dropper]")`),
+		chromedp.Click(chromedp.ID("b-meta")),
+		chromedp.WaitVisible(chromedp.ID("m-delete")),
+		chromedp.Click(chromedp.ID("m-delete")),
+		chromedp.Click(chromedp.ID("m-delete")),
+		waitJS(`![...document.getElementById("replay").options].some(o => o.value === `+jsString(id)+`) && document.getElementById("replay").value === ""`),
+	); err != nil {
+		t.Fatalf("name/tag/delete from the UI: %v", err)
+	}
+	if evs, _ := store.Load(id); len(evs) != 0 {
+		t.Fatalf("deleted session still has %d events on disk", len(evs))
+	}
+
 	dialogMu.Lock()
 	if dialog != "" {
 		t.Errorf("a JavaScript dialog opened: guest data was executed as markup (%q)", dialog)

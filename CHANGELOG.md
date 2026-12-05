@@ -18,6 +18,9 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Sessions can be named, tagged and deleted (Edit… beside the session
+  picker); the picker shows names and tags. Deleting removes the log, the
+  labels and the screenshots, and is refused for the running session (#22).
 - Reports: download a session as a self-contained HTML report (no script,
   strict CSP) or as JSON. Runs now record the sample's SHA-256/SHA-1/MD5 and
   those of every file in the zip; the verdict shows the SHA-256 (#21).

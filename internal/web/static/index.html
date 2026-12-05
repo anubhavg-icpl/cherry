@@ -12,7 +12,7 @@
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
-  #exp-json #exp-html), .card, .card .tags .tag,
+  #exp-json #exp-html #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -204,6 +204,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <div class="timeline">
     <label for="replay">Session</label>
     <select id="replay"><option value="">Live</option></select>
+    <button class="btn small" id="b-meta" disabled title="Name, tag or delete this session">Edit…</button>
     <label for="slider" class="sr">Time in session</label>
     <input type="range" id="slider" min="0" max="0" value="0" step="1" disabled>
     <span id="tlabel" aria-live="off"></span>
@@ -474,19 +475,56 @@ setInterval(() => { if (state.running && !sel.value) loadView(state.session, nul
 
 // === REPLAY ===
 const sel = $("replay"), slider = $("slider");
+let sessions = new Map(); // id -> {id, mod_time, name, tags} from the last list
 async function loadSessions() {
   const list = await api("GET", "/api/sessions");
   const cur = sel.value;
   sel.length = 1;
+  sessions = new Map();
   for (const s of list || []) {
-    const o = el("option", null, new Date(s.mod_time).toLocaleString());
+    sessions.set(s.id, s);
+    const when = new Date(s.mod_time).toLocaleString();
+    let label = s.name ? s.name + " (" + when + ")" : when;
+    if (s.tags && s.tags.length) label += " [" + s.tags.join(", ") + "]";
+    const o = el("option", null, label);
     o.value = s.id; sel.appendChild(o);
   }
   sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
+  $("b-meta").disabled = !sel.value;
 }
+// Edit dialog (#22): name + comma-separated tags; Delete needs a second click.
+$("b-meta").onclick = () => {
+  const id = sel.value, s = sessions.get(id);
+  if (!s) return;
+  openDialog("Session", body => {
+    const f1 = el("div", "field"), f2 = el("div", "field");
+    const l1 = el("label", null, "Name"), name = el("input"); name.type = "text"; name.id = "m-name"; l1.htmlFor = "m-name"; name.maxLength = 100; name.value = s.name || "";
+    const l2 = el("label", null, "Tags (comma-separated)"), tags = el("input"); tags.type = "text"; tags.id = "m-tags"; l2.htmlFor = "m-tags"; tags.value = (s.tags || []).join(", ");
+    f1.append(l1, name); f2.append(l2, tags);
+    const err = el("p", "err"); err.id = "m-err"; err.setAttribute("role", "alert");
+    const save = el("button", "btn primary", "Save"); save.id = "m-save";
+    const del = el("button", "btn stop", "Delete session"); del.id = "m-delete";
+    const btns = el("div", "btns"); btns.append(save, del);
+    body.append(f1, f2, err, btns);
+    save.onclick = async () => {
+      try {
+        await api("PATCH", "/api/sessions/" + encodeURIComponent(id), { name: name.value, tags: tags.value.split(",").map(t => t.trim()).filter(Boolean) });
+        await loadSessions(); paintStatus(); closeDialog();
+      } catch (e) { err.textContent = e.message; }
+    };
+    del.onclick = async () => {
+      if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Click again to delete for good"; return; }
+      try {
+        await api("DELETE", "/api/sessions/" + encodeURIComponent(id));
+        closeDialog(); await loadSessions(); sel.onchange();
+      } catch (e) { err.textContent = e.message; }
+    };
+  });
+};
 const timeText = (at, max) => at + " s of " + max + " s";
 sel.onchange = async () => {
   slider.value = 0;
+  $("b-meta").disabled = !sel.value;
   paintStatus();
   if (!sel.value) { slider.disabled = true; $("tlabel").textContent = ""; $("shot").style.display = "none"; clearView(); return; }
   await loadView(sel.value, 0);

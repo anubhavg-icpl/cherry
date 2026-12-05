@@ -28,6 +28,9 @@ Notes:
 
 The header always says what is happening: which VM is running and when the guest agent last checked in, or which session you are replaying.
 
+### Naming, tagging and deleting sessions
+Pick a session in **Session** at the top and press **Edit…**. Give it a name (up to 100 characters) and tags separated by commas (letters, digits, `.`, `_` and `-`; stored lower-case); the picker then shows them. **Delete session** asks for a second click, then removes the session's events, labels and screenshots for good. The running session cannot be deleted: stop it first. Labels are kept in `db/sessions/<id>.meta.json`; the event log itself is never rewritten.
+
 ### Activity
 At the top, the **verdict**: "Malicious activity", "Suspicious activity" or "No threats detected by the rules", with one reason per MITRE ATT&CK technique seen (for example `T1547.001 Registry Run Keys / Startup Folder: registry value upd = C:\x.exe`). It covers the cards shown, so in replay it follows the time slider. The rules are simple and explainable (`internal/analysis/attack.go`): treat the verdict as triage, and no tags as "not detected", not "clean".
 

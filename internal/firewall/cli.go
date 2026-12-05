@@ -29,6 +29,7 @@ type Config struct {
 	VMNet                netip.Prefix
 	WAN                  string // egress interface for masquerade
 	GuestPort, ProxyPort uint16
+	DNSPort              uint16 // DNS recorder (capture.DNSProxy); guest udp/tcp 53 is redirected here
 }
 
 func (c Config) validate() error {
@@ -52,8 +53,9 @@ func (c Config) validate() error {
 	case p.Bits() < 8 || p.Bits() > 30:
 		return fmt.Errorf("vm network %v: prefix length must be 8..30", p)
 	}
-	if c.GuestPort == 0 || c.ProxyPort == 0 || c.GuestPort == c.ProxyPort {
-		return errors.New("guest and proxy ports must be non-zero and distinct")
+	if c.GuestPort == 0 || c.ProxyPort == 0 || c.DNSPort == 0 ||
+		c.GuestPort == c.ProxyPort || c.DNSPort == c.GuestPort || c.DNSPort == c.ProxyPort || c.DNSPort == 53 {
+		return errors.New("guest, proxy and DNS ports must be non-zero, distinct, and the DNS port not 53")
 	}
 	return nil
 }
@@ -142,7 +144,7 @@ func Run(args []string) error {
 			return err
 		}
 	}
-	c := Config{Bridge: config.Bridge, VMNet: prefix, WAN: *wan, GuestPort: config.GuestPort, ProxyPort: config.ProxyPort}
+	c := Config{Bridge: config.Bridge, VMNet: prefix, WAN: *wan, GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort}
 	chains, err := Ruleset(c) // validate before touching the kernel
 	if err != nil {
 		return err

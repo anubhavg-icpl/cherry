@@ -9,7 +9,7 @@ import (
 )
 
 func testConfig() Config {
-	return Config{Bridge: "cherry0", VMNet: netip.MustParsePrefix("192.168.222.0/24"), WAN: "eth0", GuestPort: 8000, ProxyPort: 8080}
+	return Config{Bridge: "cherry0", VMNet: netip.MustParsePrefix("192.168.222.0/24"), WAN: "eth0", GuestPort: 8000, ProxyPort: 8080, DNSPort: 8053}
 }
 
 func chainRules(t *testing.T, c Config, name string) []string {
@@ -65,6 +65,8 @@ func TestOnlyGuestAPIProxyAndDHCPDNSOpenOnHost(t *testing.T) {
 		`iifname "cherry0" ct state established,related accept`,
 		`iifname "cherry0" tcp dport 8000 accept`,
 		`iifname "cherry0" tcp dport 8080 accept`,
+		`iifname "cherry0" udp dport 8053 accept`,
+		`iifname "cherry0" tcp dport 8053 accept`,
 		`iifname "cherry0" udp dport 67 accept`,
 		`iifname "cherry0" udp dport 53 accept`,
 		`iifname "cherry0" tcp dport 53 accept`,
@@ -75,11 +77,15 @@ func TestOnlyGuestAPIProxyAndDHCPDNSOpenOnHost(t *testing.T) {
 	}
 }
 
-func TestHTTPAndHTTPSRedirectedToProxy(t *testing.T) {
+// HTTP(S) goes to the MITM proxy; DNS (udp and tcp, any resolver) to the
+// DNS recorder, or lookups would be invisible (#17).
+func TestHTTPAndHTTPSRedirectedToProxyAndDNSToRecorder(t *testing.T) {
 	pre := chainRules(t, testConfig(), "prerouting")
 	want := []string{
 		`iifname "cherry0" tcp dport 80 redirect to :8080`,
 		`iifname "cherry0" tcp dport 443 redirect to :8080`,
+		`iifname "cherry0" udp dport 53 redirect to :8053`,
+		`iifname "cherry0" tcp dport 53 redirect to :8053`,
 	}
 	if strings.Join(pre, "\n") != strings.Join(want, "\n") {
 		t.Errorf("prerouting: %q", pre)
@@ -118,6 +124,9 @@ func TestRejectsBadInterfaceNamesAndPorts(t *testing.T) {
 		func(c *Config) { c.WAN = c.Bridge },
 		func(c *Config) { c.GuestPort = 0 },
 		func(c *Config) { c.ProxyPort = c.GuestPort },
+		func(c *Config) { c.DNSPort = 0 },
+		func(c *Config) { c.DNSPort = 53 }, // would redirect DNS onto itself
+		func(c *Config) { c.DNSPort = c.ProxyPort },
 	}
 	for i, mut := range bad {
 		c := testConfig()

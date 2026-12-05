@@ -70,9 +70,13 @@ func Ruleset(c Config) ([]Chain, error) {
 		mk(drop, br),
 		mk(drop, oif(c.Bridge)),
 	)
+	// DNS to ANY resolver is redirected, not just to dnsmasq: a sample that
+	// queries 8.8.8.8 directly must be recorded too (#17).
 	redirects := []Rule{
-		redirect(br, c.ProxyPort, 80),
-		redirect(br, c.ProxyPort, 443),
+		redirect(br, c.ProxyPort, tcpDport(80)),
+		redirect(br, c.ProxyPort, tcpDport(443)),
+		redirect(br, c.DNSPort, udpDport(53)),
+		redirect(br, c.DNSPort, tcpDport(53)),
 	}
 	return []Chain{
 		{"input", nftables.ChainHookInput, nftables.ChainPriorityFilter, nftables.ChainTypeFilter, []Rule{
@@ -81,6 +85,8 @@ func Ruleset(c Config) ([]Chain, error) {
 			// REDIRECT runs in prerouting, before input, so the packet is
 			// filtered here as dport ProxyPort and must be allowed.
 			mk(accept, br, tcpDport(c.ProxyPort)),
+			mk(accept, br, udpDport(c.DNSPort)),
+			mk(accept, br, tcpDport(c.DNSPort)),
 			// libvirt's dnsmasq on the bridge hands out the guest's address and
 			// resolves its DNS. The old script dropped these too, which is why
 			// guests needed a hand-set static IP to get online.
@@ -128,11 +134,11 @@ func mk(action match, ms ...match) Rule {
 	return r
 }
 
-func redirect(br match, to, dport uint16) Rule {
+func redirect(br match, to uint16, port match) Rule {
 	return mk(match{fmt.Sprintf("redirect to :%d", to), []expr.Any{
 		&expr.Immediate{Register: 1, Data: be16(to)},
 		&expr.Redir{RegisterProtoMin: 1},
-	}}, br, tcpDport(dport))
+	}}, br, port)
 }
 
 func ifname(key expr.MetaKey, kw, name string) match {

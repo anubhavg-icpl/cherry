@@ -21,6 +21,7 @@ import (
 const (
 	GuestPort    = 8000             // guest-facing HTTP API; used by internal/agent and opened by internal/firewall
 	ProxyPort    = 8080             // transparent MITM proxy; internal/firewall redirects guest 80/443 here
+	DNSPort      = 8053             // DNS recorder (capture.DNSProxy); internal/firewall redirects guest udp/tcp 53 here
 	VNCPort      = 5901             // fixed VNC display of the sandbox VM
 	Bridge       = "cherry0"        // libvirt bridge; internal/firewall keys its rules off this name
 	DefaultUI    = "127.0.0.1:5006" // analyst UI: loopback only, never exposed to the guest

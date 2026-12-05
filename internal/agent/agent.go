@@ -152,8 +152,17 @@ func (a *Agent) fetchSample(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return extractZip(tmp, a.cfg.Dest)
+	if err := extractZip(tmp, a.cfg.Dest); err != nil {
+		return err
+	}
+	return handOver(a.cfg.Dest)
 }
+
+// handOver gives extracted samples to the analyst. The agent runs as root on
+// Linux, so without it the files would be root-owned and not executable from
+// the analyst's desktop (sys_linux.go). A no-op on Windows, where the ACL of
+// the profile folder already applies.
+var handOver = func(dest string) error { return nil }
 
 // === collectors ===
 
@@ -180,7 +189,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		// An empty tree is not posted: the host takes the FIRST proctree as the
 		// baseline, so a snapshot taken before explorer starts would blank it.
-		if tree := buildTree(procs); len(tree) > 0 {
+		if tree := buildTree(procs, s.TreeRoot); len(tree) > 0 {
 			a.post(ctx, "proctree", tree)
 		}
 	})

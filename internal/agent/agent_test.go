@@ -104,7 +104,7 @@ func makeZip(t *testing.T, files map[string]string) []byte {
 
 func startAgent(t *testing.T, h *fakeHost, src *fakeSrc, dest string) (stop func()) {
 	a, err := New(Config{
-		BaseURL: h.srv.URL, Dest: dest, Sources: Sources{src, src, src},
+		BaseURL: h.srv.URL, Dest: dest, Sources: Sources{Procs: src, Net: src, Reg: src},
 		PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond,
 		TreeEvery: 5 * time.Millisecond, SniffEvery: 5 * time.Millisecond, Logf: t.Logf,
 	})

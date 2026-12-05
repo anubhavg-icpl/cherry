@@ -1,0 +1,217 @@
+//go:build linux
+
+// sys_linux.go: the live Linux observers and the systemd installer.
+//
+// Install is the target of the bootstrap in vm.InstallCommand
+// (`sudo cherry-agent install -host <ip>`) and is idempotent like the Windows
+// one: re-running it replaces the binary, refreshes the CA and the unit, and
+// restarts the service. The service runs as root (it must read every
+// process's /proc entries and every user's autostart files); -home names the
+// analyst whose Desktop receives samples.
+package agent
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/anubhavg-icpl/cherry/internal/config"
+)
+
+// SystemSources returns the live observers for this OS.
+func SystemSources() Sources { return LinuxSources("/") }
+
+// LinuxSources is SystemSources with the autostart files read under fsRoot
+// instead of "/". Processes and connections are always the live ones; the
+// e2e test uses it to run the real agent on a Linux host without writing
+// into the host's own /etc.
+func LinuxSources(fsRoot string) Sources {
+	return Sources{Procs: procfs{"/proc"}, Net: gopsutilNet{}, Reg: persistSource{fsRoot}, TreeRoot: linuxTreeRoot}
+}
+
+type procfs struct{ root string }
+
+func (p procfs) Processes() ([]Proc, error) { return readProcs(p.root) }
+
+// RunAsService reports handled=false: systemd runs the agent as a plain
+// foreground process and stops it with SIGTERM.
+func RunAsService(string, func(ctx context.Context)) (bool, error) { return false, nil }
+
+// DefaultHome is the analyst's home: under sudo, the invoking user's, not
+// root's (sudo resets HOME to /root on Debian, Ubuntu and Fedora).
+func DefaultHome() string {
+	if name := os.Getenv("SUDO_USER"); name != "" && name != "root" {
+		if u, err := user.Lookup(name); err == nil {
+			return u.HomeDir
+		}
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func init() { handOver = handOverTo }
+
+// handOverTo makes dest (home/Desktop/temp) and everything in it belong to
+// the owner of home, and makes regular files executable so the analyst can
+// launch a sample. Nothing is executed here.
+func handOverTo(dest string) error {
+	desktop := filepath.Dir(dest)
+	fi, err := os.Stat(filepath.Dir(desktop))
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	uid, gid := int(st.Uid), int(st.Gid)
+	if err := os.Lchown(desktop, uid, gid); err != nil { // created by MkdirAll as root when missing
+		return err
+	}
+	return filepath.WalkDir(dest, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := os.Lchown(p, uid, gid); err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			return os.Chmod(p, 0o755)
+		}
+		return nil
+	})
+}
+
+// === install / uninstall ===
+
+func Install(hostIP, home string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("install must run as root (sudo)")
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return errors.New("systemd (systemctl) is required on the guest")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := installBinary(self, linuxBin); err != nil {
+		return err
+	}
+	if err := trustHostCALinux(fmt.Sprintf("http://%s:%d/ca.cer", hostIP, config.GuestPort)); err != nil {
+		return fmt.Errorf("install host CA: %w", err)
+	}
+	if err := os.WriteFile(linuxUnit, []byte(unitFile(linuxBin, hostIP, home)), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", linuxService}, {"restart", linuxService}} {
+		if err := systemctl(args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func Uninstall() error {
+	if os.Geteuid() != 0 {
+		return errors.New("uninstall must run as root (sudo)")
+	}
+	if err := systemctl("disable", "--now", linuxService); err != nil {
+		return err
+	}
+	if err := os.Remove(linuxUnit); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return systemctl("daemon-reload")
+}
+
+func systemctl(args ...string) error {
+	out, err := exec.Command("systemctl", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl %v: %w: %s", args, err, out)
+	}
+	return nil
+}
+
+// installBinary copies src to dst through a temp file and rename: dst may be
+// the running service's executable, which cannot be opened for writing
+// (ETXTBSY) but can be replaced.
+func installBinary(src, dst string) error {
+	if a, err := os.Stat(src); err == nil {
+		if b, err := os.Stat(dst); err == nil && os.SameFile(a, b) {
+			return nil
+		}
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".new"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// trustHostCALinux puts the host proxy's root CA in the system store (which
+// curl, wget, Python, Go and Chromium-on-Fedora use) and in a Firefox policy.
+func trustHostCALinux(caURL string) error {
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Get(caURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: %s", caURL, resp.Status)
+	}
+	der, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if _, err := x509.ParseCertificate(der); err != nil {
+		return fmt.Errorf("host returned an invalid certificate: %w", err)
+	}
+	pemBytes := derToPEM(der)
+	st, ok := pickTrustStore("/")
+	if !ok {
+		return errors.New("no known CA store (need ca-certificates on Debian/Ubuntu or ca-certificates/p11-kit on Fedora/RHEL)")
+	}
+	if err := os.WriteFile(filepath.Join(st.Dir, st.File), pemBytes, 0o644); err != nil {
+		return err
+	}
+	if out, err := exec.Command(st.Update[0], st.Update[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %w: %s", st.Update, err, out)
+	}
+	if err := os.MkdirAll(firefoxPolicyDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(firefoxPolicyDir, firefoxCAFile), pemBytes, 0o644); err != nil {
+		return err
+	}
+	// Never overwrite an existing policies.json: it may carry the
+	// distribution's or the analyst's own policies.
+	pol := filepath.Join(firefoxPolicyDir, "policies.json")
+	if _, err := os.Stat(pol); errors.Is(err, os.ErrNotExist) {
+		return os.WriteFile(pol, firefoxPolicy(), 0o644)
+	}
+	return nil
+}

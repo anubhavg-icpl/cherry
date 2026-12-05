@@ -1,6 +1,7 @@
-// conns.go: converts gopsutil TCP rows into the agent's Conn. Kept free of
-// build tags so the conversion (state names, address parsing) is unit-tested
-// on Linux even though the live call only runs on Windows.
+// conns.go: converts gopsutil TCP rows into the agent's Conn, for both guest
+// families (gopsutil reads GetExtendedTcpTable on Windows, /proc/net/tcp* plus
+// the fd -> inode map on Linux). Free of build tags so the conversion (state
+// names, address parsing) is unit-tested everywhere.
 package agent
 
 import (
@@ -9,13 +10,16 @@ import (
 	gnet "github.com/shirou/gopsutil/v4/net"
 )
 
-// psStates maps gopsutil's MIB_TCP_STATE names to the names PowerShell's
-// Get-NetTCPConnection used, which the host stores and shows verbatim.
+// psStates maps gopsutil's state names to the names PowerShell's
+// Get-NetTCPConnection used, which the host stores and shows verbatim; Linux
+// guests use the same names so the UI reads the same for both.
 var psStates = map[string]string{
 	"CLOSED": "Closed", "LISTEN": "Listen", "SYN_SENT": "SynSent", "SYN_RECEIVED": "SynReceived",
 	"ESTABLISHED": "Established", "FIN_WAIT_1": "FinWait1", "FIN_WAIT_2": "FinWait2",
 	"CLOSE_WAIT": "CloseWait", "CLOSING": "Closing", "LAST_ACK": "LastAck",
 	"TIME_WAIT": "TimeWait", "DELETE": "DeleteTCB",
+	// Linux spellings (gopsutil net_linux.go tcpStatuses) of the same states.
+	"SYN_RECV": "SynReceived", "FIN_WAIT1": "FinWait1", "FIN_WAIT2": "FinWait2", "CLOSE": "Closed",
 }
 
 // fromGopsutil drops rows whose addresses do not parse rather than failing
@@ -39,4 +43,15 @@ func fromGopsutil(cs []gnet.ConnectionStat) []Conn {
 		})
 	}
 	return out
+}
+
+// gopsutilNet is the live TCP table on both guest families.
+type gopsutilNet struct{}
+
+func (gopsutilNet) Conns() ([]Conn, error) {
+	cs, err := gnet.Connections("tcp") // "tcp" = tcp4 + tcp6
+	if err != nil {
+		return nil, err
+	}
+	return fromGopsutil(cs), nil
 }

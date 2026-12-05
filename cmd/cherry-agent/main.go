@@ -1,8 +1,9 @@
-// Command cherry-agent is the Cherry guest agent for the Windows sandbox VM.
-// The host serves it at /agent.exe and vm.InstallCommand bootstraps it.
-// Cross-compile: GOOS=windows go build (see `just build`).
+// Command cherry-agent is the Cherry guest agent for the sandbox VM, Windows
+// or Linux. The host serves it at /agent.exe and /agent-linux, and
+// vm.InstallCommand bootstraps it. Cross-compiled by `just build`.
 //
-//	cherry-agent install -host <ip>   (elevated) copy to %ProgramFiles%\Cherry, trust the host CA, start the service
+//	cherry-agent install -host <ip>   (elevated / sudo) install the binary, trust the host CA, start the service
+//	                                  Windows: %ProgramFiles%\Cherry + SCM service; Linux: /usr/local/bin + systemd unit
 //	cherry-agent uninstall            stop and delete the service
 //	cherry-agent run -host <ip>       the service entry point; also runs in the foreground for debugging
 package main
@@ -18,6 +19,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"syscall"
 
 	"github.com/anubhavg-icpl/cherry/internal/agent"
 	"github.com/anubhavg-icpl/cherry/internal/config"
@@ -47,8 +50,7 @@ func dispatch(args []string, a actions) error {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	host := fs.String("host", "", "Cherry host IP (the bridge address the guest can reach)")
-	home, _ := os.UserHomeDir()
-	homeFlag := fs.String("home", home, "profile directory whose Desktop receives samples")
+	homeFlag := fs.String("home", agent.DefaultHome(), "profile directory whose Desktop receives samples")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -79,11 +81,14 @@ func dispatch(args []string, a actions) error {
 }
 
 func run(host, home string) error {
-	// Under the SCM stderr goes nowhere, so log beside the binary.
-	exe, _ := os.Executable()
-	lf, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		lf = os.Stderr
+	// Under the SCM stderr goes nowhere, so Windows logs beside the binary.
+	// systemd sends stderr to the journal (journalctl -u cherry-agent).
+	var lf io.Writer = io.Discard
+	if runtime.GOOS == "windows" {
+		exe, _ := os.Executable()
+		if f, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			lf = f
+		}
 	}
 	logger := log.New(io.MultiWriter(lf, os.Stderr), "", log.LstdFlags)
 	a, err := agent.New(agent.Config{
@@ -99,7 +104,8 @@ func run(host, home string) error {
 	if handled || err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM is how systemd stops the Linux service.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	a.Run(ctx)
 	return nil

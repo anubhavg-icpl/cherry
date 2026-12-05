@@ -96,9 +96,15 @@ type TreeNode struct {
 	Childs  []TreeNode `json:"childs"`
 }
 
-// buildTree returns the subtrees rooted at every explorer.exe, as the script
-// did: the analyst cares about what the desktop session spawned, not the OS.
-func buildTree(procs []Proc) []TreeNode {
+// windowsTreeRoot: explorer.exe, as the script did.
+func windowsTreeRoot(p Proc) bool { return strings.EqualFold(p.Name, "explorer.exe") }
+
+// buildTree returns the subtrees rooted at every process isRoot accepts (the
+// desktop session): the analyst cares about what it spawned, not the OS.
+func buildTree(procs []Proc, isRoot func(Proc) bool) []TreeNode {
+	if isRoot == nil {
+		isRoot = windowsTreeRoot
+	}
 	kids := map[uint32][]Proc{}
 	for _, p := range procs {
 		if p.PPID != 0 && p.PPID != p.PID {
@@ -121,7 +127,7 @@ func buildTree(procs []Proc) []TreeNode {
 	}
 	var roots []TreeNode
 	for _, p := range procs {
-		if strings.EqualFold(p.Name, "explorer.exe") && !visited[p.PID] {
+		if isRoot(p) && !visited[p.PID] {
 			roots = append(roots, node(p))
 		}
 	}

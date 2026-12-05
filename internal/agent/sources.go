@@ -1,10 +1,10 @@
 // sources.go: the OS-facing seams of the guest agent.
 //
-// Everything that touches Windows (process table, TCP table, registry) sits
-// behind these three interfaces so the diffing, tree building and payload
+// Everything that touches the guest OS (process table, TCP table, registry or
+// autostart files) sits behind these three interfaces so the diffing, tree building and payload
 // shaping in collect.go run, and are tested, on any OS with fakes. The real
-// implementations are sys_windows.go / registry_windows.go; sys_other.go only
-// exists so the package compiles (and `go test` runs) off Windows.
+// implementations are sys_windows.go / registry_windows.go and sys_linux.go
+// (procfs.go, persist.go); sys_other.go only lets the package compile elsewhere.
 package agent
 
 import "net/netip"
@@ -39,9 +39,14 @@ type ProcSource interface{ Processes() ([]Proc, error) }
 type NetSource interface{ Conns() ([]Conn, error) }
 type RegSource interface{ Values() ([]RegValue, error) }
 
-// Sources bundles the three observers.
+// Sources bundles the three observers. Reg is the persistence observer: the
+// registry on Windows, autostart files on Linux (persist.go); both produce
+// RegValue rows so the host sees one event type.
 type Sources struct {
 	Procs ProcSource
 	Net   NetSource
 	Reg   RegSource
+	// TreeRoot picks the roots of the proctree (the analyst's session);
+	// nil means Windows: every explorer.exe.
+	TreeRoot func(Proc) bool
 }

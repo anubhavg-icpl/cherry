@@ -9,9 +9,9 @@
 package agent
 
 import (
+	"os"
 	"unsafe"
 
-	gnet "github.com/shirou/gopsutil/v4/net"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,7 +23,13 @@ const _ = uint(windows.ProcessCommandLineInformation-60) + uint(60-windows.Proce
 type winSources struct{}
 
 // SystemSources returns the live observers for this OS.
-func SystemSources() Sources { return Sources{winSources{}, winSources{}, regSource{}} }
+func SystemSources() Sources {
+	return Sources{Procs: winSources{}, Net: winSources{}, Reg: regSource{}, TreeRoot: windowsTreeRoot}
+}
+
+// DefaultHome is the installing user's profile (the installer runs elevated
+// but as that user, so this is the analyst's profile, not SYSTEM's).
+func DefaultHome() string { h, _ := os.UserHomeDir(); return h }
 
 // === processes ===
 
@@ -79,15 +85,9 @@ func cmdLine(h windows.Handle) string {
 
 // === TCP table ===
 
-// TCP connections come from gopsutil, which wraps iphlpapi's
+// TCP connections come from gopsutil (conns.go), which wraps iphlpapi's
 // GetExtendedTcpTable (v4 + v6, owner PID) and is maintained against real
 // Windows releases; hand-decoding MIB_TCP*TABLE_OWNER_PID rows was the most
 // fragile code in the agent.
 
-func (winSources) Conns() ([]Conn, error) {
-	cs, err := gnet.Connections("tcp") // "tcp" = tcp4 + tcp6
-	if err != nil {
-		return nil, err
-	}
-	return fromGopsutil(cs), nil
-}
+func (winSources) Conns() ([]Conn, error) { return gopsutilNet{}.Conns() }

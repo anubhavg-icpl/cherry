@@ -37,7 +37,7 @@ func TestProcTreeNestsChildrenUnderParents(t *testing.T) {
 		{PID: 12, PPID: 11, Name: "evil.exe"},
 		{PID: 13, PPID: 1, Name: "svchost.exe"}, // not under explorer
 	}
-	tree := buildTree(procs)
+	tree := buildTree(procs, nil)
 	if len(tree) != 1 || tree[0].Name != "explorer.exe" || len(tree[0].Childs) != 1 ||
 		tree[0].Childs[0].Name != "cmd.exe" || tree[0].Childs[0].Childs[0].PID != 12 {
 		t.Fatalf("bad tree: %+v", tree)
@@ -50,7 +50,7 @@ func TestProcTreeNestsChildrenUnderParents(t *testing.T) {
 func TestProcTreeSurvivesPIDReuseCycle(t *testing.T) {
 	// explorer's parent exited and its PID was reused by explorer's own child.
 	procs := []Proc{{PID: 10, PPID: 11, Name: "explorer.exe"}, {PID: 11, PPID: 10, Name: "a.exe"}}
-	if tree := buildTree(procs); len(tree) != 1 || len(tree[0].Childs) != 1 { // would overflow the stack if unguarded
+	if tree := buildTree(procs, nil); len(tree) != 1 || len(tree[0].Childs) != 1 { // would overflow the stack if unguarded
 		t.Fatalf("bad tree: %+v", tree)
 	}
 }

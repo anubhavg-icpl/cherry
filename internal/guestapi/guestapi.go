@@ -8,7 +8,8 @@
 //	GET  /currentsession*  keepalive; body is the session uuid, or exactly "no"
 //	GET  /download*        the sample zip (db/current.zip)
 //	GET  /ca.cer           DER root CA of the host MITM proxy, for certutil -addstore root
-//	POST /api/post/<type>  keepalive; body is one JSON value, appended as an event; reply "Data received"
+//	POST /api/post/<type>  keepalive; body is one JSON value, appended as an event; reply "Data received".
+//	                       Outside an active session: 409, nothing stored.
 //
 // Host IP: taken from the local address the guest connected to, i.e. the
 // bridge IP. That is the address the guest can reach, so no shared "srv_ip"
@@ -147,8 +148,16 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "current.zip", fi.ModTime(), f) // streams; no whole-file buffering
 }
 
+// post appends to the ACTIVE session only. The guest runs malware, which can
+// forge agent posts; once the analyst stops a run its record must not change
+// (the proxy drops traffic outside a session for the same reason). Posts
+// still count as keepalives. 409 tells a real agent the session is over.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	s.Store.Touch()
+	if _, active := s.Store.Current(); !active {
+		http.Error(w, "no active session", http.StatusConflict)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPost))
 	if err != nil {
 		http.Error(w, "request too large or unreadable", http.StatusRequestEntityTooLarge)

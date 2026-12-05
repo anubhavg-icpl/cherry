@@ -22,6 +22,8 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- The guest can no longer add events to a stopped session: `/api/post`
+  answers 409 outside an active session, as the proxy already did.
 - The UI refuses cross-site requests and DNS-rebound host names, so another
   web page cannot start a run or read sessions (#12).
 - The guest API and MITM proxy accept only connections from the VM networks;

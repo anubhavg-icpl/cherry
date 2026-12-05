@@ -109,6 +109,57 @@ func TestTwoPostsInSameSecondAreBothKept(t *testing.T) {
 	}
 }
 
+// Malware in the guest can forge agent posts. After Stop, the stopped
+// session's record must not change, and nothing may land before a Start.
+func TestPostOutsideAnActiveSessionDoesNotAlterAnyRecord(t *testing.T) {
+	ts, st, _ := newServer(t)
+	post := func() int {
+		res, err := http.Post(ts.URL+"/api/post/reg", "application/json", strings.NewReader(`{"forged":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := post(); code != http.StatusConflict {
+		t.Fatalf("post before any session: %d, want 409", code)
+	}
+	id, _ := st.Start()
+	if code := post(); code != 200 {
+		t.Fatalf("post during session: %d", code)
+	}
+	st.Stop()
+	if code := post(); code != http.StatusConflict {
+		t.Fatalf("post after stop: %d, want 409", code)
+	}
+	if evs, _ := st.Load(id); len(evs) != 1 {
+		t.Fatalf("stopped session has %d events, want 1", len(evs))
+	}
+	if st.LastSeen().IsZero() {
+		t.Fatal("a refused post must still count as a guest keepalive")
+	}
+}
+
+// The guest fetches the CA to trust the capture proxy; an HTML error page or
+// an empty body here would be installed as (or break) the guest's trust anchor.
+func TestCACertIsServedAsDERAnd404WhenAbsent(t *testing.T) {
+	ts, _, _ := newServer(t)
+	res, err := http.Get(ts.URL + "/ca.cer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/pkix-cert" || string(b) != "\x30\x82" {
+		t.Fatalf("ca.cer: %d %q %x", res.StatusCode, res.Header.Get("Content-Type"), b)
+	}
+	none := httptest.NewServer((&Server{Store: session.NewStore(t.TempDir())}).Handler())
+	defer none.Close()
+	if code, _ := get(t, none.URL+"/ca.cer"); code != 404 {
+		t.Fatalf("no CA configured: %d, want 404", code)
+	}
+}
+
 // Python crashed the handler thread (no reply) on bad JSON.
 func TestInvalidJSONPostIs400NotACrash(t *testing.T) {
 	ts, st, _ := newServer(t)

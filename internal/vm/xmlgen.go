@@ -36,7 +36,7 @@ var domainTmpl = template.Must(template.New("domain").Funcs(funcs).Parse(`<domai
     <model fallback='allow'/>
     <feature policy='disable' name='hypervisor'/>
   </cpu>
-  <clock offset='localtime'/>
+  <clock offset='{{.Clock}}'/>
   <on_poweroff>destroy</on_poweroff>
   <on_reboot>restart</on_reboot>
   <on_crash>destroy</on_crash>
@@ -80,11 +80,15 @@ var networkTmpl = template.Must(template.New("network").Funcs(funcs).Parse(`<net
 
 type domainSpec struct {
 	Name, Disk, ISO, Network string
+	Clock                    string // "localtime" (Windows) or "utc" (Linux)
 	MemoryMB, VCPUs, VNCPort int
 }
 
 func domainXML(s domainSpec) (string, error) {
 	s.VNCPort = config.VNCPort
+	if s.Clock != "utc" {
+		s.Clock = "localtime"
+	}
 	return render(domainTmpl, s)
 }
 

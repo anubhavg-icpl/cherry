@@ -91,7 +91,7 @@ func run(root string) error {
 	defer enricher.Close()
 
 	guest := &guestapi.Server{
-		Store: store, AgentExe: cfg.AgentExe(), SampleZip: cfg.CurrentZip(),
+		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 	}
 	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
@@ -177,8 +177,10 @@ func checkRequirements(cfg config.Config, lookPath func(string) (string, error))
 	if _, err := lookPath("vncviewer"); err != nil {
 		warnings = append(warnings, "vncviewer not on PATH: no live VM window (screenshots still work)")
 	}
-	if _, err := os.Stat(cfg.AgentExe()); err != nil {
-		warnings = append(warnings, "guest agent not built ("+cfg.AgentExe()+"): run `just build` before installing a guest")
+	for _, a := range []string{cfg.AgentExe(), cfg.AgentLinux()} {
+		if _, err := os.Stat(a); err != nil {
+			warnings = append(warnings, "guest agent not built ("+a+"): run `just build` before installing a guest")
+		}
 	}
 	for _, f := range []string{cfg.GeoDB(), cfg.Countries(), cfg.MsftCSV()} {
 		if _, err := os.Stat(f); err != nil {

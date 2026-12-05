@@ -16,6 +16,7 @@ import (
 
 type fake struct {
 	domains   map[string]bool // name -> active
+	onDefine  func(xml string)
 	networks  map[string]string
 	netXML    []string
 	snapshots []string
@@ -29,6 +30,9 @@ func newFake() *fake { return &fake{domains: map[string]bool{}, networks: map[st
 
 func (f *fake) domainState(n string) (bool, bool, error) { a, ok := f.domains[n]; return ok, a, nil }
 func (f *fake) defineDomain(x string) error {
+	if f.onDefine != nil {
+		f.onDefine(x)
+	}
 	f.domains[between(x, "<name>", "</name>")] = false
 	return nil
 }
@@ -258,9 +262,53 @@ func TestScreenshotPPMToPNG(t *testing.T) {
 }
 
 func TestInstallCommandUsesHostIP(t *testing.T) {
-	c := InstallCommand("10.0.0.1")
+	c := InstallCommand("win10", "10.0.0.1")
 	if !strings.Contains(c, "http://10.0.0.1:8000/agent.exe") || !strings.Contains(c, "install -host 10.0.0.1") || strings.Contains(c, "localhost") {
 		t.Error(c)
+	}
+}
+
+// A Linux guest must get the Linux agent, run through sudo (so SUDO_USER
+// names the analyst), with a wget fallback for Debian's curl-less install.
+func TestLinuxInstallCommandFetchesTheLinuxAgentWithSudo(t *testing.T) {
+	c := InstallCommand("linux-rpm", "10.0.0.1")
+	for _, want := range []string{"curl -fsSo $f http://10.0.0.1:8000/agent-linux", "|| wget -qO $f http://10.0.0.1:8000/agent-linux", "chmod +x $f", "sudo $f install -host 10.0.0.1"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("missing %q in %s", want, c)
+		}
+	}
+	if strings.Contains(c, ".exe") {
+		t.Error(c)
+	}
+}
+
+// Linux guests keep the RTC in UTC and get their own disk size; the Windows
+// localtime clock would skew every guest timestamp by the host's offset.
+func TestLinuxGuestGetsUTCClockAndItsDiskSize(t *testing.T) {
+	cfg := config.Config{Root: t.TempDir()}
+	f := newFake()
+	m, _ := newManager(cfg, f)
+	var size string
+	old := createDisk
+	createDisk = func(path, s string) error { size = s; return os.WriteFile(path, nil, 0o644) }
+	defer func() { createDisk = old }()
+	var xml string
+	f.onDefine = func(x string) { xml = x }
+	msg, err := m.Setup("linux-deb", iso(t, cfg), "192.168.223.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != "30G" || !strings.Contains(xml, "<clock offset='utc'/>") || !strings.Contains(xml, "<name>linux-deb_cherry</name>") {
+		t.Errorf("size=%s xml clock/name wrong:\n%s", size, xml)
+	}
+	if !strings.Contains(msg, "sudo") || !strings.Contains(msg, "systemd service") {
+		t.Errorf("setup message is not the Linux one:\n%s", msg)
+	}
+	if _, err := m.Setup("win10", iso(t, cfg), "192.168.222.1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(xml, "<clock offset='localtime'/>") {
+		t.Error("Windows lost the localtime clock")
 	}
 }
 

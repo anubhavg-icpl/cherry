@@ -27,6 +27,7 @@ import (
 
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
 	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/guestos"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 )
 
@@ -62,7 +63,7 @@ type Deps struct {
 	VM             VM
 	Builder        Builder
 	AI             Classifier
-	InstallCommand func(hostIP string) string
+	InstallCommand func(osName, hostIP string) string
 	Logf           func(string, ...any)
 }
 
@@ -170,9 +171,11 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func validOS(os string) bool { return os == "win10" || os == "win11" }
+func validOS(os string) bool { _, ok := guestos.Lookup(os); return ok }
 
-// osBody decodes {os} and rejects anything but win10/win11.
+var badOS = "unsupported os (want one of " + guestos.Names() + ")"
+
+// osBody decodes {os} and rejects anything but a guestos name.
 func osBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var b struct {
 		OS string `json:"os"`
@@ -181,7 +184,7 @@ func osBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	if !validOS(b.OS) {
-		writeErr(w, http.StatusBadRequest, "unsupported os (want win10 or win11)")
+		writeErr(w, http.StatusBadRequest, badOS)
 		return "", false
 	}
 	return b.OS, true
@@ -207,7 +210,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validOS(b.OS) {
-		writeErr(w, 400, "unsupported os (want win10 or win11)")
+		writeErr(w, 400, badOS)
 		return
 	}
 	msg, err := s.d.VM.Setup(b.OS, b.ISO, b.IP)
@@ -234,12 +237,17 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd := ""
 	if s.d.InstallCommand != nil {
-		cmd = s.d.InstallCommand(ip)
+		cmd = s.d.InstallCommand(osName, ip)
 	}
-	writeJSON(w, 200, map[string]string{"message": "The VM is starting. Install Windows in the VM window.\n" +
-		"Then open Command Prompt as administrator in the VM and run:\n\n" + cmd + "\n\n" +
+	gos, _ := guestos.Lookup(osName)
+	sys, where, svc := "Windows", "open Command Prompt as administrator", "a Windows service"
+	if gos.Family == guestos.Linux {
+		sys, where, svc = "Linux", "open a terminal as a user who can sudo", "a systemd service"
+	}
+	writeJSON(w, 200, map[string]string{"message": "The VM is starting. Install " + sys + " in the VM window.\n" +
+		"Then " + where + " in the VM and run:\n\n" + cmd + "\n\n" +
 		"The same command is at http://" + ip + ":8000/install inside the VM.\n" +
-		"It installs the Cherry guest agent as a Windows service and trusts the capture CA.\n" +
+		"It installs the Cherry guest agent as " + svc + " and trusts the capture CA.\n" +
 		"When the agent is running, use Save snapshot."})
 }
 

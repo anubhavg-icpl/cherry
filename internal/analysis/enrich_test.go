@@ -182,6 +182,33 @@ func TestNonStringRegistryValue(t *testing.T) {
 	}
 }
 
+// A Linux cron drop arrives as a "reg" event with a directory path; showing it
+// as "Registry value set" with Name/Value would mislead the analyst.
+func TestLinuxAutostartFileIsNotShownAsRegistry(t *testing.T) {
+	v := enricher(t).Build([]session.Event{
+		ev(1, "reg", `{"PSPath":"/etc/cron.d/","Name":"updater","Value":"* * * * * root sh /tmp/x"}`),
+		ev(2, "reg", `{"PSPath":"HKEY_LOCAL_MACHINE\\Software\\Run","Name":"u","Value":"x.exe"}`),
+	}, 0)
+	if len(v.Reg) != 2 {
+		t.Fatalf("v=%+v", v.Reg)
+	}
+	var lin, win Card
+	for _, c := range v.Reg {
+		if strings.Contains(c.Summary, "cron.d") {
+			lin = c
+		} else {
+			win = c
+		}
+	}
+	if lin.Title != "Autostart file written" || lin.Fields[0] != (KV{Key: "File", Value: "/etc/cron.d/updater"}) ||
+		lin.Fields[1].Value != "* * * * * root sh /tmp/x" {
+		t.Errorf("linux card: %+v", lin)
+	}
+	if win.Title != "Registry value set" {
+		t.Errorf("windows card: %+v", win)
+	}
+}
+
 func TestSummaryKeepsGuestKeyOrder(t *testing.T) {
 	v := enricher(t).Build([]session.Event{ev(1, "proc", `{"ProcessName":"a","Id":5,"CommandLine":null}`)}, 0)
 	if v.Proc[0].Summary != "ProcessName: a\nId: 5\nCommandLine: \n" {

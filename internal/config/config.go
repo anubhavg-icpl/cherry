@@ -79,3 +79,6 @@ func (c Config) NetConfig() string               { return c.p("config", "net.jso
 func (c Config) CADir() string                   { return c.p("config", "ca") } // MITM root CA, generated on first run
 // AgentExe is the Windows guest agent served at /agent.exe; `just build` makes it.
 func (c Config) AgentExe() string { return c.p("bin", "cherry-agent.exe") }
+
+// AgentLinux is the Linux guest agent (amd64, static) served at /agent-linux.
+func (c Config) AgentLinux() string { return c.p("bin", "cherry-agent-linux") }

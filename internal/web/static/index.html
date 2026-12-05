@@ -197,15 +197,19 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
         <h2>Run a sample</h2>
         <p class="lede">Cherry restores the clean snapshot, copies the sample into the VM and records what it does.</p>
         <div class="field">
-          <label for="os">Windows version</label>
-          <select id="os"><option value="win11">Windows 11</option><option value="win10">Windows 10</option></select>
+          <label for="os">Guest system</label>
+          <!-- Values are internal/guestos names; keep this list and OS_NAME in step with it. -->
+          <select id="os">
+            <optgroup label="Windows"><option value="win11">Windows 11</option><option value="win10">Windows 10</option></optgroup>
+            <optgroup label="Linux"><option value="linux-deb">Linux, deb family (Debian, Ubuntu)</option><option value="linux-rpm">Linux, rpm family (Fedora, Rocky, Alma)</option></optgroup>
+          </select>
         </div>
         <div class="field">
           <span class="label" id="sample-label">Sample</span>
           <div class="drop" id="drop">
             <input type="file" id="sample" accept=".zip" aria-labelledby="sample-label" aria-describedby="sample-hint sample-err">
           </div>
-          <span class="hint" id="sample-hint">A .zip archive. It is extracted to the guest's Desktop\temp folder.</span>
+          <span class="hint" id="sample-hint">A .zip archive. It is extracted to the guest's Desktop/temp folder (on Linux, made executable for you).</span>
           <span class="err" id="sample-err" role="alert"></span>
         </div>
         <div class="actions">
@@ -224,20 +228,20 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
       </div>
       <div class="panel">
         <h2>Prepare the VM</h2>
-        <p class="lede">Needed once per Windows version, before the first run.</p>
+        <p class="lede">Needed once per guest system, before the first run.</p>
         <ol class="steps">
           <li>
             <h3>Create the VM</h3>
-            <p>Builds the VM and its isolated network from a Windows installer ISO.</p>
+            <p>Builds the VM and its isolated network from an installer ISO (Windows, or a systemd Linux such as Ubuntu, Debian or Fedora).</p>
             <div class="pair">
-              <div class="field"><label for="iso">Installer ISO path</label><input type="text" id="iso" placeholder="/path/to/Win11.iso" spellcheck="false" autocomplete="off"></div>
+              <div class="field"><label for="iso">Installer ISO path</label><input type="text" id="iso" placeholder="/path/to/installer.iso" spellcheck="false" autocomplete="off"></div>
               <div class="field"><label for="ip">Host IP on the VM network</label><input type="text" id="ip" value="192.168.222.1" spellcheck="false" autocomplete="off" inputmode="decimal"></div>
             </div>
             <button class="btn" id="b-setup">Create VM</button>
           </li>
           <li>
-            <h3>Install Windows and the guest agent</h3>
-            <p>Starts the VM. Install Windows, then run the command Cherry shows here in an administrator Command Prompt.</p>
+            <h3>Install the OS and the guest agent</h3>
+            <p>Starts the VM. Install the OS, then run the command Cherry shows here: in an administrator Command Prompt on Windows, in a terminal on Linux.</p>
             <button class="btn" id="b-install">Start VM for install</button>
           </li>
           <li>
@@ -257,7 +261,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
     </div>
     <div class="lanes">
       <section class="lane" data-k="proc" aria-labelledby="h-proc"><header><span class="sw" aria-hidden="true"></span><h2 id="h-proc">Processes</h2><span class="n" id="n-proc">0</span></header><div class="cards" id="row-proc"></div></section>
-      <section class="lane" data-k="reg" aria-labelledby="h-reg"><header><span class="sw" aria-hidden="true"></span><h2 id="h-reg">Registry</h2><span class="n" id="n-reg">0</span></header><div class="cards" id="row-reg"></div></section>
+      <section class="lane" data-k="reg" aria-labelledby="h-reg"><header><span class="sw" aria-hidden="true"></span><h2 id="h-reg">Persistence</h2><span class="n" id="n-reg">0</span></header><div class="cards" id="row-reg"></div></section>
       <section class="lane" data-k="net" aria-labelledby="h-net"><header><span class="sw" aria-hidden="true"></span><h2 id="h-net">Network</h2><span class="n" id="n-net">0</span></header><div class="cards" id="row-net"></div></section>
       <section class="lane" data-k="http" aria-labelledby="h-http"><header><span class="sw" aria-hidden="true"></span><h2 id="h-http">HTTP</h2><span class="n" id="n-http">0</span></header><div class="cards" id="row-http"></div></section>
     </div>
@@ -279,7 +283,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 // === API ===
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const OS_NAME = { win10: "Windows 10", win11: "Windows 11" };
+const OS_NAME = { win10: "Windows 10", win11: "Windows 11", "linux-deb": "Linux (deb)", "linux-rpm": "Linux (rpm)" };
 
 async function api(method, path, body) {
   const opt = { method };
@@ -358,14 +362,14 @@ $("sample").onchange = () => {
   $("drop").classList.toggle("has", $("sample").files.length > 0);
 };
 action($("b-setup"), "Creating VM…", async () => {
-  if (!$("iso").value.trim()) { say("Enter the path of a Windows installer ISO first."); $("iso").focus(); return; }
+  if (!$("iso").value.trim()) { say("Enter the path of an installer ISO first."); $("iso").focus(); return; }
   say((await api("POST", "/api/setup", { os: osv(), iso: $("iso").value.trim(), ip: $("ip").value.trim() })).message);
 });
 action($("b-install"), "Starting VM…", async () => {
   say("Starting " + osLabel(osv()) + " for install…");
   const msg = (await api("POST", "/api/install", { os: osv() })).message;
   say(msg);
-  const cmd = msg.split("\n").find(l => l.startsWith("curl.exe "));
+  const cmd = msg.split("\n").find(l => l.startsWith("curl.exe ") || l.startsWith("f=/tmp/cherry-agent;"));
   if (cmd) { const b = $("copy-cmd"); b.hidden = false; b.dataset.cmd = cmd; }
 });
 $("copy-cmd").onclick = async () => {

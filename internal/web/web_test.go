@@ -82,7 +82,7 @@ func newEnv(t *testing.T, ai fakeAI) *env {
 	cfg := config.Config{Root: t.TempDir()}
 	e := &env{vm: &fakeVM{}, b: &fakeBuilder{}, cfg: cfg, st: session.NewStore(cfg.SessionsDir())}
 	e.srv = New(Deps{Cfg: cfg, Store: e.st, VM: e.vm, Builder: e.b, AI: ai,
-		InstallCommand: func(ip string) string { return "cmd " + ip }})
+		InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip }})
 	e.srv.screenshotEvery = 10 * time.Millisecond
 	t.Cleanup(e.srv.Close)
 	return e
@@ -311,8 +311,15 @@ func TestIndexIsServedAndInstallMessageHasCommand(t *testing.T) {
 	if rec := e.do(httptest.NewRequest("GET", "/", nil)); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Cherry") {
 		t.Fatalf("index: %d", rec.Code)
 	}
+	if rec := e.post("/api/install", `{"os":"linux-deb"}`); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), "Install Linux") || !strings.Contains(rec.Body.String(), "cmd linux-deb 10.0.0.1") {
+		t.Fatalf("linux install: %d %s", rec.Code, rec.Body)
+	}
+	if rec := e.post("/api/install", `{"os":"macos"}`); rec.Code != 400 {
+		t.Fatalf("unknown os: %d", rec.Code)
+	}
 	rec := e.post("/api/install", `{"os":"win10"}`)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "cmd 10.0.0.1") {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "cmd win10 10.0.0.1") {
 		t.Fatalf("install: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -1,8 +1,8 @@
-// Package vm drives the sandbox Windows VMs through libvirt.
+// Package vm drives the sandbox VMs (Windows and Linux guests) through libvirt.
 //
 // Invariants:
-//   - osName is "win10" or "win11" and nothing else; it is validated at the
-//     top of every public method because it becomes file, domain and network
+//   - osName is a guestos name and nothing else; it is validated at the top
+//     of every public method because it becomes file, domain and network
 //     names.
 //   - Every libvirt/qemu-img error is returned, never printed and dropped.
 //   - The libvirt network is TRANSIENT (NetworkCreateXML) and vanishes on
@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/guestos"
 )
 
 const (
@@ -66,8 +67,8 @@ func newManager(cfg config.Config, b backend) (*Manager, error) {
 func (m *Manager) Close() error { return m.b.close() }
 
 func checkOS(osName string) error {
-	if osName != "win10" && osName != "win11" {
-		return fmt.Errorf("unsupported OS %q (want win10 or win11)", osName)
+	if _, ok := guestos.Lookup(osName); !ok {
+		return fmt.Errorf("unsupported OS %q (want one of %s)", osName, guestos.Names())
 	}
 	return nil
 }
@@ -180,16 +181,19 @@ func (m *Manager) Setup(osName, iso, hostIP string) (string, error) {
 	if err := os.MkdirAll(m.cfg.DisksDir(), 0o755); err != nil {
 		return "", err
 	}
-	size := "40G"
-	if osName == "win11" {
-		size = "64G"
-	}
-	if err := createDisk(disk, size); err != nil {
+	gos, _ := guestos.Lookup(osName) // checked above
+	if err := createDisk(disk, gos.DiskSize); err != nil {
 		return "", err
+	}
+	// Windows keeps its RTC in local time, Linux in UTC; the wrong one skews
+	// every timestamp in the guest by the host's offset.
+	clock := "localtime"
+	if gos.Family == guestos.Linux {
+		clock = "utc"
 	}
 	x, err := domainXML(domainSpec{
 		Name: vmName(osName), Disk: disk, ISO: iso, Network: netName(osName),
-		MemoryMB: memoryMB, VCPUs: vcpus,
+		MemoryMB: memoryMB, VCPUs: vcpus, Clock: clock,
 	})
 	if err == nil {
 		err = m.b.defineDomain(x)
@@ -202,13 +206,17 @@ func (m *Manager) Setup(osName, iso, hostIP string) (string, error) {
 		return "", err
 	}
 	ip := m.net.IP[osName]
+	where, what := `open "Command Prompt" as administrator`, "a Windows service"
+	if gos.Family == guestos.Linux {
+		where, what = "open a terminal as a user who can sudo", "a systemd service"
+	}
 	return fmt.Sprintf(`Now, you need to install the OS manually.
-After the installation is complete, open "Command Prompt" as administrator and run:
+After the installation is complete, %s and run:
 %s
 
 (To copy the command inside the VM, open: http://%s:%d/install)
-It downloads the Cherry guest agent from the host and installs it as a Windows service.
-`, InstallCommand(ip), ip, config.GuestPort), nil
+It downloads the Cherry guest agent from the host and installs it as %s.
+`, where, InstallCommand(osName, ip), ip, config.GuestPort, what), nil
 }
 
 // startIfInactive requires the domain to be defined. Caller holds m.mu.
@@ -330,11 +338,20 @@ func (m *Manager) LaunchViewer() error {
 	return nil
 }
 
-// InstallCommand is the bootstrap typed into an elevated cmd.exe in the guest.
-// It uses only what ships with Windows 10 1803+ (curl.exe), so the guest
-// needs no script runtime: it fetches the Go agent and runs its installer.
-// %PUBLIC% (C:\Users\Public) is writable by every account.
-func InstallCommand(hostIP string) string {
+// InstallCommand is the bootstrap the analyst types into the fresh guest. It
+// fetches the Go agent from the guest API and runs its installer.
+//   - Windows: an elevated cmd.exe; uses only curl.exe (Windows 10 1803+), so
+//     no script runtime. %PUBLIC% (C:\Users\Public) is writable by every account.
+//   - Linux: any POSIX shell; curl with a wget fallback because Debian's
+//     default install ships wget but not curl. sudo, not a root shell, so
+//     SUDO_USER names the analyst whose Desktop receives samples.
+//
+// Unknown names get the Windows command (the guest API's /install has no OS).
+func InstallCommand(osName, hostIP string) string {
 	base := fmt.Sprintf("http://%s:%d", hostIP, config.GuestPort)
+	if o, _ := guestos.Lookup(osName); o.Family == guestos.Linux {
+		return `f=/tmp/cherry-agent; (curl -fsSo $f ` + base + `/agent-linux || wget -qO $f ` + base +
+			`/agent-linux) && chmod +x $f && sudo $f install -host ` + hostIP
+	}
 	return `curl.exe -fsSo "%PUBLIC%\cherry-agent.exe" ` + base + `/agent.exe && "%PUBLIC%\cherry-agent.exe" install -host ` + hostIP
 }

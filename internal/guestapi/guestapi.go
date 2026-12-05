@@ -1,9 +1,10 @@
-// Package guestapi is the HTTP API the Windows guest talks to (port 8000).
+// Package guestapi is the HTTP API the guest talks to (port 8000), Windows or Linux.
 //
 // WIRE CONTRACT with the guest agent (internal/agent); change both together:
 //
 //	GET  /agent.exe        the Windows guest agent (cmd/cherry-agent, GOOS=windows build)
-//	GET  /install          the bootstrap one-liner for an elevated cmd.exe (vm.InstallCommand)
+//	GET  /agent-linux      the Linux guest agent (cmd/cherry-agent, GOOS=linux static build)
+//	GET  /install          the bootstrap one-liners, Windows and Linux (vm.InstallCommand)
 //	GET  /currentsession*  keepalive; body is the session uuid, or exactly "no"
 //	GET  /download*        the sample zip (db/current.zip)
 //	GET  /ca.cer           DER root CA of the host MITM proxy, for certutil -addstore root
@@ -32,16 +33,22 @@ const MaxPost = 64 << 20
 
 type Server struct {
 	Store          *session.Store
-	AgentExe       string                     // path to the built cherry-agent.exe
-	SampleZip      string                     // path to db/current.zip
-	CACert         []byte                     // DER; nil disables /ca.cer
-	InstallCommand func(hostIP string) string // vm.InstallCommand
+	AgentExe       string                             // path to the built cherry-agent.exe
+	AgentLinux     string                             // path to the built Linux agent
+	SampleZip      string                             // path to db/current.zip
+	CACert         []byte                             // DER; nil disables /ca.cer
+	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
 	Logf           func(string, ...any)
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /agent.exe", s.agent)
+	mux.HandleFunc("GET /agent.exe", func(w http.ResponseWriter, r *http.Request) {
+		s.serveAgent(w, r, s.AgentExe, "cherry-agent.exe", "application/vnd.microsoft.portable-executable")
+	})
+	mux.HandleFunc("GET /agent-linux", func(w http.ResponseWriter, r *http.Request) {
+		s.serveAgent(w, r, s.AgentLinux, "cherry-agent", "application/octet-stream")
+	})
 	mux.HandleFunc("GET /install", s.instCmd)
 	mux.HandleFunc("GET /ca.cer", s.ca)
 	mux.HandleFunc("POST /api/post/{typ}", s.post)
@@ -74,8 +81,8 @@ func text(w http.ResponseWriter, b []byte) {
 	_, _ = w.Write(b)
 }
 
-func (s *Server) agent(w http.ResponseWriter, r *http.Request) {
-	f, err := os.Open(s.AgentExe)
+func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, path, name, ctype string) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		http.Error(w, "guest agent not built: run `just build`", http.StatusNotFound)
 		return
@@ -90,12 +97,16 @@ func (s *Server) agent(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/vnd.microsoft.portable-executable")
-	http.ServeContent(w, r, "cherry-agent.exe", fi.ModTime(), f)
+	w.Header().Set("Content-Type", ctype)
+	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
+// instCmd lists both commands: the request does not say which guest it is,
+// and the analyst copies the one for the VM in front of them.
 func (s *Server) instCmd(w http.ResponseWriter, r *http.Request) {
-	text(w, []byte(s.InstallCommand(hostIP(r))))
+	ip := hostIP(r)
+	text(w, []byte("Windows (Command Prompt as administrator):\n"+s.InstallCommand("win10", ip)+
+		"\n\nLinux (terminal, as a user who can sudo):\n"+s.InstallCommand("linux-deb", ip)+"\n"))
 }
 
 func (s *Server) ca(w http.ResponseWriter, r *http.Request) {

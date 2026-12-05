@@ -16,8 +16,8 @@ func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st := session.NewStore(filepath.Join(dir, "sessions"))
-	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), SampleZip: filepath.Join(dir, "current.zip"),
-		CACert: []byte{0x30, 0x82}, InstallCommand: func(ip string) string { return "cmd " + ip }}
+	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"),
+		CACert: []byte{0x30, 0x82}, InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip }}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, dir
@@ -53,8 +53,26 @@ func TestCurrentSessionIsExactlyNoWhenInactive(t *testing.T) {
 // bootstrap must name that address, not a configured or stale one.
 func TestInstallBootstrapNamesTheAddressTheGuestConnectedTo(t *testing.T) {
 	ts, _, _ := newServer(t)
-	if _, body := get(t, ts.URL+"/install"); body != "cmd 127.0.0.1" {
-		t.Fatalf("install body = %q", body)
+	_, body := get(t, ts.URL+"/install")
+	if !strings.Contains(body, "cmd win10 127.0.0.1\n") || !strings.Contains(body, "cmd linux-deb 127.0.0.1\n") {
+		t.Fatalf("install body = %q, want the Windows and the Linux command", body)
+	}
+}
+
+// A Linux guest fetches /agent-linux; serving the Windows exe there (or
+// nothing) leaves the guest with a binary it cannot run.
+func TestEachGuestFamilyGetsItsOwnAgentBinary(t *testing.T) {
+	ts, _, dir := newServer(t)
+	if code, _ := get(t, ts.URL+"/agent-linux"); code != 404 {
+		t.Fatalf("unbuilt Linux agent: %d, want 404", code)
+	}
+	os.WriteFile(filepath.Join(dir, "cherry-agent.exe"), []byte("MZwin"), 0o644)
+	os.WriteFile(filepath.Join(dir, "cherry-agent-linux"), []byte("\x7fELFlinux"), 0o644)
+	if _, b := get(t, ts.URL+"/agent-linux"); b != "\x7fELFlinux" {
+		t.Fatalf("/agent-linux = %q", b)
+	}
+	if _, b := get(t, ts.URL+"/agent.exe"); b != "MZwin" {
+		t.Fatalf("/agent.exe = %q", b)
 	}
 }
 

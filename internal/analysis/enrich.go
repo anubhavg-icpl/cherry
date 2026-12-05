@@ -328,6 +328,23 @@ func procCard(o obj, at int64) Card {
 }
 
 func regCard(o obj, at int64) Card {
+	// Linux guests report autostart FILES in the same event (agent/persist.go):
+	// PSPath is then a directory ("/etc/cron.d/"), never a registry hive.
+	if dir := o.get("PSPath"); strings.HasPrefix(dir, "/") {
+		file := dir + o.or("Name", "")
+		return Card{
+			Kind: "reg", At: at, Title: "Autostart file written",
+			Fields: []KV{
+				{Key: "File", Value: file},
+				{Key: "Content", Value: trunc(o.or("Value", ""), cardValueMax)},
+			},
+			Detail: []KV{
+				{Key: "File", Value: file},
+				{Key: "Content", Value: o.or("Value", "N/A")},
+			},
+			Summary: summary(o),
+		}
+	}
 	return Card{
 		Kind: "reg", At: at, Title: "Registry value set",
 		Fields: []KV{

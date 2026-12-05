@@ -18,6 +18,13 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Offline runs, "Network: Offline: fake internet" (#34): nothing leaves the
+  VM network. The VM's libvirt nwfilter lets the guest reach only the host;
+  the DNS recorder answers every lookup with the host's address and the
+  proxy answers every HTTP(S) request with a page of its own, all recorded;
+  any other connection is dropped. For live malware. Needs a VM created by
+  this version (the filter must be in the clean snapshot); older VMs are
+  refused, never run online instead.
 - Every run records its packets on the VM network (pcapng, via Wireshark's
   `dumpcap`, up to 512 MiB, without the agent's own reports): "Download
   PCAP" next to the report (#29).

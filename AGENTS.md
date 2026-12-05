@@ -36,6 +36,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply); `/run` stamp + boot unit |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
 | `packaging/` | nfpm .deb/.rpm of the Linux agent + maintainer scripts (`just package`) |
+| offline runs (#34) | `vm/xmlgen.go` filterXML (the VM's nwfilter), `capture/dns.go` sinkhole, `capture/proxy.go` offlineReply, switched by `web.Server.Offline` |
 | `internal/pcap` | per-run packet capture on the bridge via `dumpcap` (separate process, GPL-2.0: never link it); leaves out agent <-> host traffic |
 | `internal/runurl` | the one URL check for URL runs (host and agent; it becomes a guest command-line arg) |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
@@ -50,6 +51,11 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
   password and listens on 127.0.0.1 only (`vm/xmlgen.go`); the bridge's
   same-origin check (`web/vnc.go`) is what stops other web pages driving it.
   `TestVNCRefusesOtherOrigins` guards it.
+- **Offline runs depend on the VM's snapshot**: the `<filterref>` must be in
+  the domain XML when the clean snapshot is taken (a revert restores the
+  XML). `Manager.Run` refuses an offline run on a VM without it and leaves
+  the VM off; never loosen that to "run anyway", it would put live malware
+  online. `TestOfflineRunRefusesAVMWithoutTheFilter` guards it.
 - **Host ↔ agent wire contract** (`internal/guestapi` doc comment): port 8000,
   `/currentsession` returning exactly `no`, and the event field names that
   `internal/analysis` reads. `TestPostedPayloadFieldNamesMatchHostAnalysis`

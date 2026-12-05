@@ -8,6 +8,11 @@
 //   - Networks attach to config.Bridge and are NAT; the DHCP pool is
 //     .2 .. broadcast-1 so the host keeps .1 (or whatever IP was chosen).
 //   - Every interpolated string goes through esc: ISO paths are user input.
+//   - The interface references the VM's own nwfilter (filterName). Run
+//     redefines that filter each run: empty (allow all) online, walled in to
+//     the host offline (#34). It must be in the domain XML when the clean
+//     snapshot is taken, since a revert restores the XML from the snapshot:
+//     VMs created before #34 cannot run offline until recreated.
 //   - machine='q35' is the unversioned alias ON PURPOSE: libvirt resolves it
 //     to the installed QEMU's newest pc-q35-X.Y when the domain is defined
 //     and stores that, so a VM keeps one machine type for life (its internal
@@ -67,6 +72,7 @@ var domainTmpl = template.Must(template.New("domain").Funcs(funcs).Parse(`<domai
     <interface type='network'>
       <source network='{{esc .Network}}'/>
       <model type='e1000e'/>
+      <filterref filter='{{esc .Filter}}'/>
     </interface>
     <input type='tablet' bus='usb'/>
     <graphics type='vnc' port='{{.VNCPort}}' listen='127.0.0.1' autoport='no' sharePolicy='ignore'/>
@@ -87,6 +93,7 @@ var networkTmpl = template.Must(template.New("network").Funcs(funcs).Parse(`<net
 
 type domainSpec struct {
 	Name, Disk, ISO, Network string
+	Filter                   string // the interface's nwfilter (#34), filterName(os)
 	Clock                    string // "localtime" (Windows) or "utc" (Linux)
 	MemoryMB, VCPUs, VNCPort int
 }
@@ -119,6 +126,27 @@ func networkXML(name, ip, mac string) (string, error) {
 		"Netmask": mask, "DHCPStart": start, "DHCPEnd": end,
 	})
 }
+
+// filterXML is the VM's nwfilter (#34). Online it has no rules (libvirt
+// accepts what no rule matches). Offline the guest may reach only the host
+// (hostIP) and DHCP: the capture firewall redirects its DNS, HTTP and HTTPS
+// to the host before the filter sees them (nat prerouting runs first), so
+// Cherry answers those itself; every other packet that would leave the VM
+// network is dropped, IPv6 included. Rules on 'out' are stateful, so the
+// host's replies come back.
+func filterXML(name, hostIP string, offline bool) (string, error) {
+	if _, err := netip.ParseAddr(hostIP); err != nil {
+		return "", fmt.Errorf("filter %s: host IP %q: %w", name, hostIP, err)
+	}
+	return render(filterTmpl, map[string]any{"Name": name, "HostIP": hostIP, "Offline": offline})
+}
+
+var filterTmpl = template.Must(template.New("filter").Funcs(funcs).Parse(`<filter name='{{esc .Name}}' chain='root'>{{if .Offline}}
+  <rule action='accept' direction='out' priority='100'><all dstipaddr='{{.HostIP}}'/></rule>
+  <rule action='accept' direction='out' priority='110'><udp dstportstart='67' dstportend='68'/></rule>
+  <rule action='drop' direction='out' priority='500'><all/></rule>
+  <rule action='drop' direction='out' priority='510'><all-ipv6/></rule>
+{{end}}</filter>`))
 
 func render(t *template.Template, data any) (string, error) {
 	var b bytes.Buffer

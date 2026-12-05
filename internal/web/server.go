@@ -39,7 +39,7 @@ type VM interface {
 	Setup(osName, iso, hostIP string) (string, error)
 	InstallRun(osName string) error
 	FinishInstall(osName string) error
-	Run(osName string) error
+	Run(osName string, offline bool) error // offline: walled in to the host (#34)
 	Stop(osName string) error
 	Screenshot(osName string) ([]byte, error) // PNG
 	HostIP(osName string) string
@@ -90,6 +90,7 @@ type Server struct {
 
 	mu       sync.Mutex // guards the fields below
 	busy     bool       // a run is booting or active; second /api/run gets 409
+	offline  bool       // the current run is offline (#34); meaningful only while running
 	running  bool       // run fully started
 	osName   string
 	runID    string             // session id of the run

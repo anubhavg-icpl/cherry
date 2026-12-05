@@ -181,6 +181,14 @@ to it in Desktop/temp. Only `http://` and `https://` URLs are accepted, and
 characters such as spaces or quotes must be percent-encoded. On Linux guests
 this needs `xdg-open` (package xdg-utils), present on desktop installs.
 
+For live malware, pick **Network: Offline: fake internet**. Nothing leaves
+the VM network: Cherry answers every DNS lookup (with its own address) and
+every HTTP(S) request (with a plain page) and records them, and blocks every
+other connection, so the sample's C2 attempts are visible without reaching
+anyone. Offline runs need a VM created by this version of Cherry: an older
+VM is refused (recreate it: delete it and its disk, then Create VM, install
+and Save snapshot again).
+
 1. Put the sample(s) in a .zip.
 2. On the Run tab, pick the guest system, choose the .zip, click "Run sample".
 3. The agent downloads the zip and extracts it to the Desktop `temp` folder of

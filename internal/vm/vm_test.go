@@ -24,9 +24,13 @@ type fake struct {
 	destroys  int
 	shotMime  string
 	shotData  []byte
+	xml       map[string]string // domain name -> its defined XML
+	filters   map[string]string // nwfilter name -> XML (#34)
 }
 
-func newFake() *fake { return &fake{domains: map[string]bool{}, networks: map[string]string{}} }
+func newFake() *fake {
+	return &fake{domains: map[string]bool{}, networks: map[string]string{}, xml: map[string]string{}, filters: map[string]string{}}
+}
 
 func (f *fake) domainState(n string) (bool, bool, error) { a, ok := f.domains[n]; return ok, a, nil }
 func (f *fake) defineDomain(x string) error {
@@ -34,8 +38,14 @@ func (f *fake) defineDomain(x string) error {
 		f.onDefine(x)
 	}
 	f.domains[between(x, "<name>", "</name>")] = false
+	f.xml[between(x, "<name>", "</name>")] = x
 	return nil
 }
+func (f *fake) defineFilter(n, x string) error {
+	f.filters[n] = x
+	return nil
+}
+func (f *fake) domainXML(n string) (string, error) { return f.xml[n], nil }
 func (f *fake) startDomain(n string) error {
 	if _, ok := f.domains[n]; !ok {
 		return errors.New("no domain")
@@ -93,7 +103,7 @@ func TestRejectsUnknownOS(t *testing.T) {
 	m, _, cfg := setup(t)
 	for name, err := range map[string]error{
 		"setup":   func() error { _, e := m.Setup("../etc", iso(t, cfg), ""); return e }(),
-		"run":     m.Run("win7"),
+		"run":     m.Run("win7", false),
 		"stop":    m.Stop(""),
 		"install": m.InstallRun("linux"),
 		"finish":  m.FinishInstall("win12"),
@@ -170,7 +180,7 @@ func TestRunEnsuresNetworkBeforeRevert(t *testing.T) {
 	}
 	f.networks = map[string]string{}
 	f.domains["win10_cherry"] = false
-	if err := m.Run("win10"); err != nil {
+	if err := m.Run("win10", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.reverts) != 1 || f.reverts[0] != "win10_cherry_clean" || !f.domains["win10_cherry"] {
@@ -326,5 +336,54 @@ func TestGuestNetsCarryTheHostAddressUnmasked(t *testing.T) {
 	got := m.GuestNets()
 	if len(got) != 1 || got[0] != netip.MustParsePrefix("192.168.222.1/24") {
 		t.Fatalf("GuestNets = %v, want [192.168.222.1/24]", got)
+	}
+}
+
+// #34: an offline run walls the VM in before the revert (only the host and
+// DHCP, everything else dropped, IPv6 too); the next online run opens it.
+func TestOfflineRunWallsTheVMInToTheHost(t *testing.T) {
+	m, f, cfg := setup(t)
+	if _, err := m.Setup("win10", iso(t, cfg), "192.168.222.1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.xml["win10_cherry"], "<filterref filter='win10_cherry_filter'/>") {
+		t.Fatalf("new VM's interface has no filter:\n%s", f.xml["win10_cherry"])
+	}
+	if err := m.Run("win10", true); err != nil {
+		t.Fatal(err)
+	}
+	x := f.filters["win10_cherry_filter"]
+	for _, want := range []string{"<all dstipaddr='192.168.222.1'/>", "action='accept' direction='out' priority='100'",
+		"<udp dstportstart='67' dstportend='68'/>", "action='drop' direction='out' priority='500'><all/>", "<all-ipv6/>"} {
+		if !strings.Contains(x, want) {
+			t.Errorf("offline filter lacks %q:\n%s", want, x)
+		}
+	}
+	if !f.domains["win10_cherry"] {
+		t.Error("offline run did not start the VM")
+	}
+	if err := m.Run("win10", false); err != nil {
+		t.Fatal(err)
+	}
+	if x := f.filters["win10_cherry_filter"]; strings.Contains(x, "<rule") {
+		t.Errorf("online run kept rules:\n%s", x)
+	}
+}
+
+// A VM whose snapshot predates the filter cannot be walled in: an offline
+// run is refused and the VM left off, never run with internet access.
+func TestOfflineRunRefusesAVMWithoutTheFilter(t *testing.T) {
+	m, f, cfg := setup(t)
+	if _, err := m.Setup("win10", iso(t, cfg), ""); err != nil {
+		t.Fatal(err)
+	}
+	f.xml["win10_cherry"] = strings.Replace(f.xml["win10_cherry"], "<filterref filter='win10_cherry_filter'/>", "", 1)
+	f.domains["win10_cherry"] = true // the revert to a running snapshot started it
+	err := m.Run("win10", true)
+	if err == nil || !strings.Contains(err.Error(), "recreate it") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.domains["win10_cherry"] {
+		t.Error("an old VM was left running after refusing an offline run")
 	}
 }

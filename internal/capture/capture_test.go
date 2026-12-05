@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,12 +55,17 @@ func (r *recorder) only(t *testing.T) event {
 // Host/SNI fallback is exercised) and returns its address and the CA.
 func startProxy(t *testing.T, sink Sink, allowPrivate bool) (string, *CA) {
 	t.Helper()
+	return startProxyWith(t, sink, func(p *Proxy) { p.AllowPrivate = allowPrivate })
+}
+
+func startProxyWith(t *testing.T, sink Sink, set func(*Proxy)) (string, *CA) {
+	t.Helper()
 	ca, err := LoadOrCreateCA(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := NewProxy(ca, sink)
-	p.AllowPrivate = allowPrivate
+	set(p)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -298,5 +304,45 @@ func TestDeadOriginalDestinationFallsBackToTheHostName(t *testing.T) {
 	if c, err := dialUpstream(context.Background(), d, "tcp", dead, "127.0.0.1:"+port); err == nil {
 		c.Close()
 		t.Error("an IP-literal Host was dialled instead of the guest's destination")
+	}
+}
+
+// #34: in an offline run the proxy never dials out; the request is still
+// recorded, and the guest gets a plain 200 page. Online again, it relays.
+func TestOfflineRunAnswersHereAndNeverDialsOut(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte("real"))
+	}))
+	defer up.Close()
+	rec := &recorder{}
+	var offline atomic.Bool
+	offline.Store(true)
+	addr, _ := startProxyWith(t, rec.sink, func(p *Proxy) { p.AllowPrivate = true; p.Offline = offline.Load })
+	get := func() (int, string) {
+		c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, n, addr)
+		}}}
+		resp, err := c.Post("http://"+up.Listener.Addr().String()+"/gate.php", "text/plain", strings.NewReader("bot-id=42"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get(); code != 200 || !strings.Contains(body, "It works.") {
+		t.Fatalf("offline reply: %d %q", code, body)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("an offline run reached the upstream")
+	}
+	if e := rec.only(t); e.Body != "bot-id=42" || !strings.HasSuffix(e.Url, "/gate.php") {
+		t.Fatalf("offline request not recorded: %+v", e)
+	}
+	offline.Store(false)
+	if _, body := get(); body != "real" || hits.Load() != 1 {
+		t.Fatalf("online again: %q, %d upstream hits", body, hits.Load())
 	}
 }

@@ -97,7 +97,7 @@ func (f *pngVM) rec(s string)                         { f.mu.Lock(); f.calls = a
 func (f *pngVM) Setup(o, _, _ string) (string, error) { f.rec("setup " + o); return "ok", nil }
 func (f *pngVM) InstallRun(o string) error            { f.rec("install " + o); return nil }
 func (f *pngVM) FinishInstall(o string) error         { f.rec("finish " + o); return nil }
-func (f *pngVM) Run(o string) error                   { f.rec("run " + o); return nil }
+func (f *pngVM) Run(o string, _ bool) error           { f.rec("run " + o); return nil }
 func (f *pngVM) Stop(o string) error                  { f.rec("stop " + o); return nil }
 func (f *pngVM) HostIP(string) string                 { return "192.168.222.1" }
 func (f *pngVM) LaunchViewer() error                  { return nil }

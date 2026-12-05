@@ -16,6 +16,9 @@
 //     TCP handshake, so a dead destination reaches it as a 502, not as the
 //     connect failure that makes curl or a browser try the name's next address.
 //     The proxy does that fallback for it (dialUpstream).
+//   - Offline runs (#34): when Offline reports true, nothing is dialled; every
+//     request is recorded as usual and answered here with a small HTML page
+//     (offlineReply), so the sample sees a working internet that goes nowhere.
 //   - Upstream TLS is NOT verified: the goal is to observe what the malware
 //     sends, including to self-signed C2 hosts, and to relay whatever answers.
 package capture
@@ -59,6 +62,10 @@ type Proxy struct {
 	// upstreams live on 127.0.0.1): in production it would let the guest reach
 	// host loopback and LAN, because REDIRECTed traffic skips the FORWARD drops.
 	AllowPrivate bool
+
+	// Offline, when it reports true, answers every request here instead of
+	// relaying it (#34). Read per connection. nil = never.
+	Offline func() bool
 }
 
 func NewProxy(ca *CA, sink Sink) *Proxy { return &Proxy{ca: ca, sink: sink} }
@@ -199,8 +206,12 @@ func (p *Proxy) handle(raw net.Conn) {
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
 	}
 
+	var next http.Handler = rp
+	if p.Offline != nil && p.Offline() {
+		next = offlineReply
+	}
 	srv := &http.Server{
-		Handler:           p.capture(rp, scheme),
+		Handler:           p.capture(next, scheme),
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      5 * time.Minute,
@@ -239,6 +250,16 @@ func dialUpstream(ctx context.Context, d *net.Dialer, network, fixed, addr strin
 	}
 	return nil, err
 }
+
+// offlineReply is what every HTTP(S) request gets in an offline run: 200 and
+// a page of no particular server, like a fake-internet simulator (INetSim,
+// FakeNet-NG), so a sample proceeds to its next step instead of retrying.
+var offlineReply = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	io.Copy(io.Discard, io.LimitReader(r.Body, 8<<20)) // let an upload finish, bounded
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	io.WriteString(w, "<!doctype html><html><head><title>Welcome</title></head><body><p>It works.</p></body></html>\n")
+})
 
 func (p *Proxy) dialer() *net.Dialer {
 	d := &net.Dialer{Timeout: dialTimeout}

@@ -46,7 +46,7 @@ func (f *fakeVM) rec(s string)                            { f.mu.Lock(); f.calls
 func (f *fakeVM) Setup(o, iso, ip string) (string, error) { f.rec("setup " + o); return "ok", nil }
 func (f *fakeVM) InstallRun(o string) error               { f.rec("install " + o); return nil }
 func (f *fakeVM) FinishInstall(o string) error            { f.rec("finish " + o); return nil }
-func (f *fakeVM) Run(o string) error                      { f.rec("run " + o); return nil }
+func (f *fakeVM) Run(o string, _ bool) error              { f.rec("run " + o); return nil }
 func (f *fakeVM) Stop(o string) error                     { f.rec("stop " + o); return nil }
 func (f *fakeVM) HostIP(string) string                    { return "192.168.222.1" }
 func (f *fakeVM) LaunchViewer() error                     { return nil }

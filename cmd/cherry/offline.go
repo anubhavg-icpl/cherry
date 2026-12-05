@@ -20,7 +20,7 @@ type machines interface {
 	Setup(osName, iso, hostIP string) (string, error)
 	InstallRun(osName string) error
 	FinishInstall(osName string) error
-	Run(osName string) error
+	Run(osName string, offline bool) error
 	Stop(osName string) error
 	Screenshot(osName string) ([]byte, error)
 	HostIP(osName string) string
@@ -40,7 +40,7 @@ func (o offlineVM) fail() error {
 func (o offlineVM) Setup(string, string, string) (string, error) { return "", o.fail() }
 func (o offlineVM) InstallRun(string) error                      { return o.fail() }
 func (o offlineVM) FinishInstall(string) error                   { return o.fail() }
-func (o offlineVM) Run(string) error                             { return o.fail() }
+func (o offlineVM) Run(string, bool) error                       { return o.fail() }
 func (o offlineVM) Stop(string) error                            { return o.fail() }
 func (o offlineVM) Screenshot(string) ([]byte, error)            { return nil, o.fail() }
 func (o offlineVM) HostIP(string) string                         { return "" }

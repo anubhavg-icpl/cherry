@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/anubhavg-icpl/cherry/internal/config"
@@ -73,9 +74,10 @@ func checkOS(osName string) error {
 	return nil
 }
 
-func vmName(osName string) string   { return osName + "_cherry" }
-func netName(osName string) string  { return osName + "_network" }
-func snapName(osName string) string { return vmName(osName) + "_clean" }
+func vmName(osName string) string     { return osName + "_cherry" }
+func netName(osName string) string    { return osName + "_network" }
+func snapName(osName string) string   { return vmName(osName) + "_clean" }
+func filterName(osName string) string { return vmName(osName) + "_filter" } // nwfilter (#34)
 
 func (m *Manager) diskPath(osName string) string {
 	return filepath.Join(m.cfg.DisksDir(), osName+".qcow2")
@@ -192,9 +194,12 @@ func (m *Manager) Setup(osName, iso, hostIP string) (string, error) {
 		clock = "utc"
 	}
 	x, err := domainXML(domainSpec{
-		Name: vmName(osName), Disk: disk, ISO: iso, Network: netName(osName),
+		Name: vmName(osName), Disk: disk, ISO: iso, Network: netName(osName), Filter: filterName(osName),
 		MemoryMB: memoryMB, VCPUs: vcpus, Clock: clock,
 	})
+	if err == nil {
+		err = m.defineFilter(osName, false) // the domain cannot start without the filter it names
+	}
 	if err == nil {
 		err = m.b.defineDomain(x)
 	}
@@ -264,8 +269,21 @@ func (m *Manager) FinishInstall(osName string) error {
 	return m.b.createSnapshot(vmName(osName), x)
 }
 
+// defineFilter sets the VM's nwfilter for an online or offline run. Caller
+// holds m.mu; the network (and so the host IP) must exist.
+func (m *Manager) defineFilter(osName string, offline bool) error {
+	x, err := filterXML(filterName(osName), m.net.IP[osName], offline)
+	if err != nil {
+		return err
+	}
+	return m.b.defineFilter(filterName(osName), x)
+}
+
 // Run reverts to the clean snapshot and makes sure the VM is running.
-func (m *Manager) Run(osName string) error {
+// Offline (#34), the VM's filter walls it in to the host first, and a VM
+// whose snapshot predates the filter is refused (and left stopped) rather
+// than run with internet access.
+func (m *Manager) Run(osName string, offline bool) error {
 	if err := checkOS(osName); err != nil {
 		return err
 	}
@@ -276,8 +294,21 @@ func (m *Manager) Run(osName string) error {
 	if err := m.ensureNetwork(osName, ""); err != nil {
 		return err
 	}
+	if err := m.defineFilter(osName, offline); err != nil {
+		return fmt.Errorf("network filter: %w", err)
+	}
 	if err := m.b.revertSnapshot(vmName(osName), snapName(osName)); err != nil {
 		return fmt.Errorf("revert to %s: %w", snapName(osName), err)
+	}
+	if offline {
+		x, err := m.b.domainXML(vmName(osName))
+		if err == nil && !strings.Contains(x, "<filterref filter='"+filterName(osName)+"'") {
+			err = fmt.Errorf("VM %s was created before offline runs existed: recreate it (delete it and its disk, Create VM, install, Save snapshot) to run offline", vmName(osName))
+		}
+		if err != nil {
+			_ = m.b.destroyDomain(vmName(osName)) // a revert to a running snapshot starts it: never leave it online
+			return err
+		}
 	}
 	return m.startIfInactive(osName)
 }

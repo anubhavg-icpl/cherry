@@ -14,6 +14,10 @@
 //     rest get no reply, so the port is not an open resolver.
 //   - The guest is hostile: messages are size-bounded, every exchange has a
 //     deadline and concurrent UDP exchanges are bounded.
+//   - Offline runs (#34): no query leaves the host. Every A lookup is
+//     answered with the host's own address on the guest's network (where the
+//     firewall's redirects and the VM's filter lead anyway), anything else
+//     with an empty success; the event is recorded the same way.
 //   - When the resolver does not answer, the guest gets SERVFAIL rather than
 //     silence, so it does not wait out its own long timeout.
 package capture
@@ -54,6 +58,9 @@ type DNSProxy struct {
 	Sink     Sink
 	Timeout  time.Duration // per exchange; 0 = 4 s
 	Logf     func(string, ...any)
+	// Offline, when it reports true, makes the recorder answer every query
+	// itself (sinkhole) instead of asking Upstream (#34). nil = never.
+	Offline func() bool
 }
 
 func (d *DNSProxy) timeout() time.Duration {
@@ -151,7 +158,13 @@ func (d *DNSProxy) exchange(client netip.Addr, upstream string, q []byte, proto 
 	if err := qm.Unpack(q); err != nil || len(qm.Questions) == 0 {
 		return nil // not DNS: no reply, nothing recorded
 	}
-	resp, err := d.ask(upstream, q, proto)
+	var resp []byte
+	var err error
+	if d.Offline != nil && d.Offline() {
+		resp, err = sinkhole(qm, upstream)
+	} else {
+		resp, err = d.ask(upstream, q, proto)
+	}
 	ev := DNSEvent{
 		Name:     strings.TrimSuffix(qm.Questions[0].Name.String(), "."),
 		Type:     strings.TrimPrefix(qm.Questions[0].Type.String(), "Type"),
@@ -206,6 +219,27 @@ func (d *DNSProxy) ask(upstream string, q []byte, proto string) ([]byte, error) 
 		return nil, err
 	}
 	return buf[:n], nil
+}
+
+// sinkhole answers q for an offline run: an A query gets the host's address
+// from upstream ("host:53", the guest network's resolver), anything else an
+// empty NOERROR, which clients take as "no such record" and move on.
+func sinkhole(q dnsmessage.Message, upstream string) ([]byte, error) {
+	ap, err := netip.ParseAddrPort(upstream)
+	if err != nil {
+		return nil, err
+	}
+	m := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: q.ID, Response: true, Authoritative: true, RecursionDesired: q.RecursionDesired, RecursionAvailable: true},
+		Questions: q.Questions,
+	}
+	if qq := q.Questions[0]; qq.Type == dnsmessage.TypeA && ap.Addr().Is4() {
+		m.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: qq.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.AResource{A: ap.Addr().As4()},
+		}}
+	}
+	return m.Pack()
 }
 
 // servfail answers q with SERVFAIL, keeping its id and question.

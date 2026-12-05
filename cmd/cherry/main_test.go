@@ -70,7 +70,7 @@ func TestMissingAgentOnlyWarns(t *testing.T) {
 func TestOfflineVMExplainsEveryActionAndOpensNoGuestPort(t *testing.T) {
 	o := offlineVM{errors.New("dial unix /var/run/libvirt/libvirt-sock: connect: no such file or directory")}
 	var _ machines = o
-	errs := []error{o.Run("win10"), o.Stop("win10"), o.InstallRun("win10"), o.FinishInstall("win10"), o.LaunchViewer()}
+	errs := []error{o.Run("win10", false), o.Stop("win10"), o.InstallRun("win10"), o.FinishInstall("win10"), o.LaunchViewer()}
 	_, e1 := o.Setup("win10", "/i.iso", "")
 	_, e2 := o.Screenshot("win10")
 	for _, err := range append(errs, e1, e2) {

@@ -12,6 +12,9 @@
 //   - Stop never waits on the VM: VM.Stop runs in its own goroutine.
 //   - No sample runs without the capture firewall (#23): checked before the
 //     upload is read, so a refused run costs nothing.
+//   - Offline runs (#34): an optional "offline" form field ("1") before
+//     the sample. VM.Run walls the guest in to the host network, and
+//     Offline() tells the DNS recorder and proxy to answer themselves.
 //   - Run limit (#16): an optional "duration" form field (seconds, between
 //     os and sample) arms a timer that stops the run through stopRun, the
 //     same path as the Stop button. The timer is bound to its session id so a
@@ -59,7 +62,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusPreconditionFailed, "will not run a sample: "+err.Error())
 		return
 	}
-	osName, dur, upName, runURL, err := s.receiveUpload(r)
+	q, err := s.receiveUpload(r)
+	osName, dur, upName, runURL := q.OS, q.Dur, q.Name, q.URL
 	if err != nil {
 		code := 500
 		if errors.Is(err, errBadUpload) {
@@ -74,7 +78,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	if runURL == "" {
 		info, infoErr = sample.Describe(s.d.Cfg.CurrentZip(), upName)
 	}
-	if err := s.d.VM.Run(osName); err != nil {
+	info.Offline = q.Offline
+	if err := s.d.VM.Run(osName, q.Offline); err != nil {
 		writeErr(w, 500, "failed to start VM: "+err.Error())
 		return
 	}
@@ -103,7 +108,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	s.running, s.osName, s.cancel, s.runID = true, osName, cancel, id
+	s.running, s.osName, s.cancel, s.runID, s.offline = true, osName, cancel, id, q.Offline
 	s.deadline = time.Time{}
 	if dur > 0 {
 		s.deadline = s.now().Add(dur)
@@ -136,58 +141,81 @@ const (
 	maxRunSecs = 30 * 60 // also the cap on time left after extending
 )
 
-// receiveUpload streams the multipart body and returns the validated OS, run
-// limit (0 = none), and either the upload's base file name or the URL of a
-// URL run (#19: a "url" field in place of "sample").
-func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, string, string, error) {
+// runReq is one validated Run request.
+type runReq struct {
+	OS      string
+	Dur     time.Duration // run limit; 0 = none
+	Name    string        // the upload's base file name ("" on a URL run)
+	URL     string        // a URL run's URL (#19; "" on a file run)
+	Offline bool          // fake internet (#34): nothing leaves the VM network
+}
+
+// receiveUpload streams the multipart body and returns the validated request:
+// the OS, run limit, offline switch, and either the sample (saved to
+// CurrentZip) or a URL ("url" field in place of "sample", #19).
+func (s *Server) receiveUpload(r *http.Request) (runReq, error) {
+	var q runReq
+	bad := func(format string, a ...any) (runReq, error) {
+		return runReq{}, fmt.Errorf("%w: "+format, append([]any{errBadUpload}, a...)...)
+	}
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return "", 0, "", "", fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
+		return bad("expected multipart form: %v", err)
 	}
-	osName, dur := "", time.Duration(0)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
-			return "", 0, "", "", fmt.Errorf("%w: missing sample file", errBadUpload)
+			return bad("missing sample file")
 		}
 		if err != nil {
-			return "", 0, "", "", fmt.Errorf("%w: %v", errBadUpload, err)
+			return bad("%v", err)
 		}
 		switch part.FormName() {
 		case "os":
 			b, _ := io.ReadAll(io.LimitReader(part, 64))
-			osName = strings.TrimSpace(string(b))
+			q.OS = strings.TrimSpace(string(b))
 		case "duration":
 			b, _ := io.ReadAll(io.LimitReader(part, 16))
 			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 			if err != nil || n != 0 && (n < minRunSecs || n > maxRunSecs) {
-				return "", 0, "", "", fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
+				return bad("duration must be 0 (no limit) or %d..%d seconds", minRunSecs, maxRunSecs)
 			}
-			dur = time.Duration(n) * s.unit
+			q.Dur = time.Duration(n) * s.unit
+		case "offline":
+			b, _ := io.ReadAll(io.LimitReader(part, 8))
+			switch strings.TrimSpace(string(b)) {
+			case "1":
+				q.Offline = true
+			case "0", "":
+			default:
+				return bad("offline must be 0 or 1")
+			}
 		case "url":
-			if !validOS(osName) {
-				return "", 0, "", "", fmt.Errorf("%w: unsupported os (send os before url)", errBadUpload)
+			if !validOS(q.OS) {
+				return bad("unsupported os (send os before url)")
 			}
 			raw, _ := io.ReadAll(io.LimitReader(part, runurl.MaxLen+1))
 			u, err := runurl.Check(strings.TrimSpace(string(raw)))
 			if err != nil {
-				return "", 0, "", "", fmt.Errorf("%w: %v", errBadUpload, err)
+				return bad("%v", err)
 			}
 			if err := s.saveURL(u); err != nil {
-				return "", 0, "", "", err
+				return runReq{}, err
 			}
-			return osName, dur, "", u, nil
+			q.URL = u
+			return q, nil
 		case "sample":
-			if !validOS(osName) {
-				return "", 0, "", "", fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
+			if !validOS(q.OS) {
+				return bad("unsupported os (send os before sample)")
 			}
 			if !strings.EqualFold(filepath.Ext(part.FileName()), ".zip") {
-				return "", 0, "", "", fmt.Errorf("%w: sample must be a .zip", errBadUpload)
+				return bad("sample must be a .zip")
 			}
 			if err := s.saveZip(part); err != nil {
-				return "", 0, "", "", err
+				return runReq{}, err
 			}
-			return osName, dur, filepath.Base(part.FileName()), "", nil
+			q.Name = filepath.Base(part.FileName())
+			return q, nil
 		}
 	}
 }
@@ -347,4 +375,12 @@ func (s *Server) screenshotLoop(ctx context.Context, osName, dir string) {
 			s.d.Logf("web: screenshot write: %v", err)
 		}
 	}
+}
+
+// Offline reports whether the running run is an offline one (#34): the DNS
+// recorder and the proxy then answer the guest themselves.
+func (s *Server) Offline() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running && s.offline
 }

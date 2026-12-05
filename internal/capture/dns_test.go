@@ -238,3 +238,31 @@ func TestGuestResolverPicksTheClientsNetwork(t *testing.T) {
 		}
 	}
 }
+
+// #34: offline, every A lookup is answered with the host's address on the
+// guest's network and recorded, and the resolver is never asked (it is a
+// dead port here: asking it would give NoAnswer/SERVFAIL).
+func TestOfflineRunSinkholesLookupsToTheHost(t *testing.T) {
+	rec := &dnsRecorder{}
+	udp, _ := startDNS(t, &DNSProxy{Upstream: allowAll("127.0.0.1:9"), Sink: rec.sink, Timeout: 300 * time.Millisecond,
+		Offline: func() bool { return true }})
+	c, _ := net.Dial("udp", udp)
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	c.Write(query("c2.evil.test.", 0x4242))
+	buf := make([]byte, 4096)
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := respOf(t, buf[:n])
+	if m.ID != 0x4242 || m.RCode != dnsmessage.RCodeSuccess || len(m.Answers) != 1 {
+		t.Fatalf("reply: %+v %d answers", m.Header, len(m.Answers))
+	}
+	if a, ok := m.Answers[0].Body.(*dnsmessage.AResource); !ok || netip.AddrFrom4(a.A).String() != "127.0.0.1" {
+		t.Fatalf("answer %+v, want the host 127.0.0.1", m.Answers[0].Body)
+	}
+	if evs := rec.all(); len(evs) != 1 || evs[0].Rcode != "Success" || len(evs[0].Answers) != 1 || evs[0].Answers[0] != "127.0.0.1" {
+		t.Fatalf("recorded %+v", evs)
+	}
+}

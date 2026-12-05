@@ -48,6 +48,8 @@ type Info struct {
 	Files []File `json:"files"`
 	Note  string `json:"note,omitempty"`
 	URL   string `json:"url,omitempty"` // a URL run (#19): no file, so no hashes
+	// Offline: the run had fake internet (#34); nothing left the VM network.
+	Offline bool `json:"offline,omitempty"`
 }
 
 // Describe hashes the zip at path (uploaded as name) and its entries.

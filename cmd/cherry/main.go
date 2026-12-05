@@ -123,6 +123,9 @@ func run(root string) error {
 		PCAP: recordPCAP,
 	})
 	defer ui.Close()
+	// Offline runs (#34): the proxy and DNS recorder answer the guest themselves
+	// while the UI's current run is offline. Set before either serves.
+	proxy.Offline, dns.Offline = ui.Offline, ui.Offline
 
 	// The guest API and the proxy accept only guest -> host connections on a
 	// VM network (netguard); everything else, e.g. from the LAN, is closed.

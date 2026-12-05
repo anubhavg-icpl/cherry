@@ -28,6 +28,7 @@ const sid = "11111111-2222-3333-4444-555555555555"
 
 type fakeVM struct {
 	runs, shots, stops atomic.Int32
+	offline            atomic.Bool   // the last Run asked for an offline run (#34)
 	stopGate           chan struct{} // if set, Stop blocks until closed
 	viewerGate         chan struct{}
 	setupErr           error
@@ -39,9 +40,13 @@ func (f *fakeVM) Setup(os, iso, ip string) (string, error) {
 	}
 	return "ok " + iso + " " + ip, nil
 }
-func (f *fakeVM) InstallRun(string) error           { return nil }
-func (f *fakeVM) FinishInstall(string) error        { return nil }
-func (f *fakeVM) Run(string) error                  { f.runs.Add(1); return nil }
+func (f *fakeVM) InstallRun(string) error    { return nil }
+func (f *fakeVM) FinishInstall(string) error { return nil }
+func (f *fakeVM) Run(_ string, off bool) error {
+	f.runs.Add(1)
+	f.offline.Store(off)
+	return nil
+}
 func (f *fakeVM) Screenshot(string) ([]byte, error) { f.shots.Add(1); return []byte("png"), nil }
 func (f *fakeVM) HostIP(string) string              { return "10.0.0.1" }
 func (f *fakeVM) Stop(string) error {
@@ -605,5 +610,45 @@ func TestURLRunReplacesTheSampleAndIsValidated(t *testing.T) {
 	}
 	if _, err := os.Stat(e.cfg.CurrentURL()); !os.IsNotExist(err) {
 		t.Fatal("URL left over into a file run")
+	}
+}
+
+// #34: the page's "offline" field reaches VM.Run, Offline() is true only
+// while that run is going (the proxy and DNS recorder ask it), the session
+// records it, and anything but 0 or 1 is refused before the VM is touched.
+func TestOfflineRunIsPassedOnAndEndsWithTheRun(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	req := func(offline string) *http.Request {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		mw.WriteField("os", "linux-deb")
+		mw.WriteField("duration", "0")
+		mw.WriteField("offline", offline)
+		fw, _ := mw.CreateFormFile("sample", "s.zip")
+		fw.Write([]byte("z"))
+		mw.Close()
+		r := httptest.NewRequest("POST", "/api/run", &buf)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		return r
+	}
+	if rec := e.do(req("yes")); rec.Code != 400 || e.vm.runs.Load() != 0 {
+		t.Fatalf("bad offline value: %d, %d runs", rec.Code, e.vm.runs.Load())
+	}
+	rec := e.do(req("1"))
+	if rec.Code != 200 || !e.vm.offline.Load() || !e.srv.Offline() {
+		t.Fatalf("offline run: %d %s; VM offline %v, server offline %v", rec.Code, rec.Body, e.vm.offline.Load(), e.srv.Offline())
+	}
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	evs, _ := e.st.Load(run.Session)
+	if len(evs) == 0 || evs[0].Type != "sample" || !strings.Contains(string(evs[0].Data), `"offline":true`) {
+		t.Fatalf("session does not record the offline run: %+v", evs)
+	}
+	e.post("/api/stop", `{"os":"linux-deb"}`)
+	if e.srv.Offline() {
+		t.Fatal("still offline after Stop: the next online run's traffic would be faked")
+	}
+	if rec := e.do(req("0")); rec.Code != 200 || e.vm.offline.Load() || e.srv.Offline() {
+		t.Fatalf("online run after an offline one: %d, VM offline %v", rec.Code, e.vm.offline.Load())
 	}
 }

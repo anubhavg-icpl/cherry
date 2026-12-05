@@ -10,6 +10,8 @@ package vm
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/digitalocean/go-libvirt"
@@ -26,6 +28,8 @@ type backend interface {
 	networkExists(name string) (bool, error)
 	createNetwork(xml string) error // transient: gone after libvirtd restart/reboot
 	screenshot(domain string) (mime string, data []byte, err error)
+	defineFilter(name, xml string) error   // nwfilter, created or replaced by name (#34)
+	domainXML(name string) (string, error) // the live definition
 	close() error
 }
 
@@ -132,6 +136,30 @@ func (b *rpcBackend) screenshot(domain string) (string, []byte, error) {
 		m = mime[0]
 	}
 	return m, buf.Bytes(), nil
+}
+
+// defineFilter creates or replaces an nwfilter. libvirt refuses a redefinition
+// that does not carry the existing filter's UUID ("already exists with uuid"),
+// so an existing filter's UUID is put into the XML first.
+func (b *rpcBackend) defineFilter(name, xml string) error {
+	if f, err := b.l.NwfilterLookupByName(name); err == nil {
+		u := f.UUID
+		id := fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+		i := strings.Index(xml, ">") + 1
+		xml = xml[:i] + "<uuid>" + id + "</uuid>" + xml[i:]
+	} else if !isCode(err, libvirt.ErrNoNwfilter) {
+		return err
+	}
+	_, err := b.l.NwfilterDefineXML(xml)
+	return err
+}
+
+func (b *rpcBackend) domainXML(name string) (string, error) {
+	d, err := b.l.DomainLookupByName(name)
+	if err != nil {
+		return "", err
+	}
+	return b.l.DomainGetXMLDesc(d, 0)
 }
 
 func (b *rpcBackend) close() error { return b.l.Disconnect() }

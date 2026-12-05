@@ -11,6 +11,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | What | Command |
 |---|---|
 | Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
+| Linux agent .deb/.rpm | `just package [version]` → `dist/` (pinned nfpm via `go run`) |
 | Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional) |
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
@@ -32,6 +33,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/`; `:8053` DNS recorder (`dns.go`) |
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply); `/run` stamp + boot unit |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
+| `packaging/` | nfpm .deb/.rpm of the Linux agent + maintainer scripts (`just package`) |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |

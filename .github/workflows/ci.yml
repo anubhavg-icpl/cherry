@@ -33,3 +33,8 @@ jobs:
           go build -o cherry ./cmd/cherry
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent.exe ./cmd/cherry-agent
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent-linux ./cmd/cherry-agent
+      # Same pinned nfpm as `just package` (past the 7-day cooldown).
+      - name: packages
+        run: |
+          mkdir -p dist
+          for p in deb rpm; do CHERRY_VERSION=0.0.0 go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0 package -f packaging/nfpm.yaml -p $p -t dist/; done

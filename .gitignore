@@ -11,6 +11,7 @@ disks/*
 # build output
 /cherry
 /bin/
+/dist/
 
 # local settings (see .env.example)
 .env

@@ -1,0 +1,41 @@
+# nfpm config for the Linux guest agent packages (#14): `just package`.
+# Built by nfpm (https://nfpm.goreleaser.com), pinned in the justfile.
+#
+# The package only places the binary; its postinstall runs
+# `cherry-agent install -host auto`, the same code path as the curl
+# bootstrap, which writes the systemd unit, trusts the host's CA and starts
+# the service. One installer, so the two install routes cannot drift.
+#
+# Must stay in step with internal/agent: packagedBin() knows contents[0].dst.
+name: cherry-agent
+arch: amd64
+platform: linux
+version: ${CHERRY_VERSION}
+release: 1
+section: admin
+priority: optional
+maintainer: Cherry maintainers
+description: |
+  Cherry sandbox guest agent.
+  Reports processes, autostart files, file activity and connections of a
+  Linux analysis VM to the Cherry host. Install it only in a sandbox VM.
+vendor: Cherry
+homepage: https://github.com/anubhavg-icpl/cherry
+license: MIT OR Apache-2.0
+depends:
+  - ca-certificates
+  - systemd
+contents:
+  - src: bin/cherry-agent-linux # built by `just build` / `just package`
+    dst: /usr/bin/cherry-agent
+    file_info:
+      mode: 0755
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/cherry-agent/LICENSE-MIT
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/cherry-agent/LICENSE-APACHE
+  - src: NOTICE
+    dst: /usr/share/doc/cherry-agent/NOTICE
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh

@@ -18,3 +18,14 @@ build:
     go build -o cherry ./cmd/cherry
     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent.exe ./cmd/cherry-agent
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent-linux ./cmd/cherry-agent
+
+# .deb and .rpm of the Linux guest agent in dist/ (packaging/nfpm.yaml). nfpm
+# is pinned: a release past the 7-day dependency cooldown, run with go run so
+# nothing is installed. The package's postinstall runs `cherry-agent install
+# -host auto`, so the Cherry host must be reachable from the guest.
+nfpm := "github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"
+package version="0.1.0":
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent-linux ./cmd/cherry-agent
+    mkdir -p dist
+    CHERRY_VERSION={{version}} go run {{nfpm}} package -f packaging/nfpm.yaml -p deb -t dist/
+    CHERRY_VERSION={{version}} go run {{nfpm}} package -f packaging/nfpm.yaml -p rpm -t dist/

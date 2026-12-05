@@ -18,6 +18,9 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Linux agent packages: `just package` builds a .deb and an .rpm (nfpm);
+  installing one sets the agent up with `-host auto` (the guest's default
+  gateway), removing it removes the service (#14).
 - Files lane: the agent reports files created, changed or deleted in the
   usual drop folders with their SHA-256, and uploads new files up to 32 MiB;
   the analyst can download them (as `<sha256>.bin`). Per-session quotas

@@ -140,6 +140,25 @@ password you use anywhere else. The guest gets its address by DHCP.
    - installs and starts `cherry-agent.service` (logs: `journalctl -u cherry-agent`).
 3. `sudo /usr/local/bin/cherry-agent uninstall` removes the service.
 
+Or install the agent as a package, built on the host with `just package`
+(`dist/cherry-agent_<version>-1_amd64.deb` and
+`dist/cherry-agent-<version>-1.x86_64.rpm`). Copy it into the VM, then
+**with Cherry running**:
+
+```bash
+sudo apt install ./cherry-agent_0.1.0-1_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./cherry-agent-0.1.0-1.x86_64.rpm     # Fedora, Rocky, Alma
+```
+
+The package puts the agent at `/usr/bin/cherry-agent` and runs the same
+installer as the command above, with `-host auto`: the host is the VM's
+default gateway, which on Cherry's network is the host. The samples go to the
+Desktop of the user who ran `sudo`, or else of the first login account. If
+the host could not be reached, the package stays installed and prints the
+command that finishes the setup. Removing the package (`apt remove` /
+`dnf remove`) stops and removes the service; upgrading keeps it running on
+the new version.
+
 Chromium and Chrome on Debian/Ubuntu keep their own certificate database and
 do not trust the CA; browse with Firefox, or use `curl`/`wget` in the guest.
 

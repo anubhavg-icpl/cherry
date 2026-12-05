@@ -9,7 +9,7 @@ Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One
 | Lane | Source | What you see |
 |---|---|---|
 | Processes | guest agent | every process started, parent, PID, path, command line, as a tree |
-| Registry | guest agent | Run/RunOnce keys, services, Winlogon and other autostart registry values |
+| Persistence | guest agent | Windows: Run/RunOnce, services, Winlogon and other autostart registry values. Linux: cron, systemd units, shell profiles, XDG autostart, `ld.so.preload`, SSH keys, sudoers |
 | Network | guest agent + GeoIP | outbound TCP connections with country, minus Microsoft and local noise |
 | HTTP(S) | host MITM proxy | method, URL, headers and body of every request, TLS decrypted |
 | Screen | libvirt | a screenshot every 3 seconds, scrubbable in replay |
@@ -21,15 +21,15 @@ Each event can be sent to a local LLM (Ollama) for a second opinion.
 | Guest | Status |
 |---|---|
 | Windows 10 / 11 | supported |
-| Linux, deb family (Debian, Ubuntu) | planned |
-| Linux, rpm family (Fedora, Rocky) | planned |
+| Linux, deb family (Debian, Ubuntu) | supported (systemd, amd64) |
+| Linux, rpm family (Fedora, Rocky, Alma) | supported (systemd, amd64) |
 
 The host must be Linux with KVM and libvirt.
 
 ## Install
 
 ```sh
-just build                     # ./cherry and bin/cherry-agent.exe
+just build                     # ./cherry, bin/cherry-agent.exe and bin/cherry-agent-linux
 sudo ./cherry firewall         # isolate the guest network (re-run after reboot)
 ./cherry                       # UI on http://127.0.0.1:5006
 ```
@@ -39,14 +39,14 @@ Then follow [docs/GETSTARTED.md](docs/GETSTARTED.md) to create the VM, install t
 ## How it fits together
 
 ```
- browser ── 127.0.0.1:5006 ── cherry ── libvirt ── KVM guest (Windows)
+ browser ── 127.0.0.1:5006 ── cherry ── libvirt ── KVM guest (Windows or Linux)
                                 │                    │  cherry-agent service
                                 │   :8000 guest API ─┘  posts telemetry
                                 └── :8080 MITM proxy ── guest HTTP(S), via nftables
 ```
 
 - `cmd/cherry`: host binary (UI, guest API, proxy, `firewall` subcommand)
-- `cmd/cherry-agent`: guest agent, a Windows service
+- `cmd/cherry-agent`: guest agent, a Windows service or a systemd service
 - `internal/*`: one package per subsystem; see [AGENTS.md](AGENTS.md)
 
 ## Safety

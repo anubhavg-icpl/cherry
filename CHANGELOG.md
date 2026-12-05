@@ -7,12 +7,17 @@ All notable changes to Cherry. The format follows
 
 ### Added
 - Go implementation: one host binary (`cherry`) and one guest agent
-  (`cherry-agent`, a Windows service), no Python, PowerShell or shell scripts.
+  (`cherry-agent`, a Windows or systemd service), no Python, PowerShell or shell scripts.
 - Host-side transparent MITM proxy with its own root CA for guest HTTP(S).
 - `cherry firewall`: nftables isolation for the guest network.
 - libvirt over its RPC protocol (no cgo), with snapshots and screenshots.
 - Analyst UI: Run, Activity and Process tree tabs, live updates, replay with a
   time slider, structured event details, AI verdicts, dark theme, phone layout.
+- Linux guests, deb family (Debian, Ubuntu) and rpm family (Fedora, Rocky,
+  Alma): a static Linux agent that installs as a systemd service, trusts the
+  capture CA in the system store and Firefox, and records processes (/proc),
+  TCP connections and autostart files (cron, systemd, shell profiles, XDG
+  autostart, ld.so.preload, SSH keys, sudoers) (#13).
 - Tests for every package, a whole-stack test and a browser-driven end-to-end
   test (`just e2e`); CI on every push.
 

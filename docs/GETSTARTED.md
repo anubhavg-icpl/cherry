@@ -1,8 +1,9 @@
 # Install
 
-Cherry runs on **Linux hosts** and analyses **Windows 10/11 guests**. Everything
-is Go: the host (`cherry`) and the guest agent (`cherry-agent.exe`). Nothing
-else is installed inside the VM.
+Cherry runs on **Linux hosts** and analyses **Windows 10/11** and **Linux
+guests** (deb family: Debian, Ubuntu; rpm family: Fedora, Rocky, Alma; systemd,
+amd64). Everything is Go: the host (`cherry`) and the guest agent
+(`cherry-agent`). Nothing else is installed inside the VM.
 
 ## Prerequisites
 
@@ -37,10 +38,12 @@ cd cherry
 just build          # or the two commands below
 # go build -o cherry ./cmd/cherry
 # GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent.exe ./cmd/cherry-agent
+# GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/cherry-agent-linux ./cmd/cherry-agent
 ```
 
-`cherry` is the host. `bin/cherry-agent.exe` is the guest agent; the host
-serves it to the VM, so build it before installing a guest.
+`cherry` is the host. `bin/cherry-agent.exe` and `bin/cherry-agent-linux` are
+the guest agents; the host serves them to the VM, so build them before
+installing a guest.
 
 ## Isolate the guest network (do not skip)
 
@@ -88,6 +91,7 @@ password you use anywhere else. The guest gets its address by DHCP.
 ## Install the Cherry guest agent
 
 1. In the Cherry UI, pick the Windows version and click "Start VM for install".
+   (Linux guests: see [Linux guests](#linux-guests) below.)
    The VM starts and the Output box shows a one-line command, with a
    "Copy install command" button. The same command is served inside the VM at
    `http://<the-ip-you-set>:8000/install`.
@@ -100,6 +104,24 @@ password you use anywhere else. The guest gets its address by DHCP.
 3. Re-running the command updates the agent. `"C:\Program Files\Cherry\cherry-agent.exe" uninstall`
    removes the service.
 
+### Linux guests
+
+1. Create the VM from a Debian, Ubuntu, Fedora, Rocky or Alma installer ISO
+   (pick "Linux, deb family" or "Linux, rpm family"), install the OS with a
+   desktop and a user who can `sudo`.
+2. Click "Start VM for install", then in the VM open a terminal **as that
+   user** and run the shown command. It downloads the agent with `curl` (or
+   `wget`), then `sudo cherry-agent install`:
+   - copies itself to `/usr/local/bin/cherry-agent`,
+   - trusts the Cherry capture CA in the system store
+     (`update-ca-certificates` or `update-ca-trust`) and in Firefox
+     (`/etc/firefox/policies`; an existing `policies.json` is left alone),
+   - installs and starts `cherry-agent.service` (logs: `journalctl -u cherry-agent`).
+3. `sudo /usr/local/bin/cherry-agent uninstall` removes the service.
+
+Chromium and Chrome on Debian/Ubuntu keep their own certificate database and
+do not trust the CA; browse with Firefox, or use `curl`/`wget` in the guest.
+
 ## Take the clean snapshot
 
 Click "Save snapshot" (step 3 of "Prepare the VM"). Every run starts by reverting to this snapshot.
@@ -107,11 +129,12 @@ Click "Save snapshot" (step 3 of "Prepare the VM"). Every run starts by revertin
 ## Run a sample
 
 1. Put the sample(s) in a .zip.
-2. On the Run tab, pick the Windows version, choose the .zip, click "Run sample".
+2. On the Run tab, pick the guest system, choose the .zip, click "Run sample".
 3. The agent downloads the zip and extracts it to the Desktop `temp` folder of
-   the user who installed the agent. Run the sample from there; Cherry records
-   processes, registry persistence keys, TCP connections, HTTP(S) requests and a
-   screenshot every 3 seconds.
+   the user who installed the agent (on Linux the files are given to that user
+   and made executable). Run the sample from there; Cherry records processes,
+   persistence (registry keys or autostart files), TCP connections, HTTP(S)
+   requests and a screenshot every 3 seconds.
 4. Watch the Activity and Process tree tabs. Click "Stop VM" when done. The VM is powered off.
 
 ## Troubleshooting

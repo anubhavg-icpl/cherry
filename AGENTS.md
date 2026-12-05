@@ -1,8 +1,8 @@
 # Cherry — agent guide
 
-Local malware sandbox, all Go. The host (`cmd/cherry`) drives a Windows KVM
-guest through libvirt, receives process/registry/TCP telemetry from the guest
-agent (`cmd/cherry-agent`, a Windows service), decrypts guest HTTP(S) with a
+Local malware sandbox, all Go. The host (`cmd/cherry`) drives a Windows or
+Linux KVM guest through libvirt, receives process/persistence/TCP telemetry
+from the guest agent (`cmd/cherry-agent`, a Windows or systemd service), decrypts guest HTTP(S) with a
 host-side transparent MITM proxy, isolates the guest with nftables, and shows
 everything live and as replay in a loopback web UI. No cgo, no scripts.
 
@@ -10,7 +10,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 
 | What | Command |
 |---|---|
-| Build both binaries | `just build` (`cherry` + `bin/cherry-agent.exe`, GOOS=windows) |
+| Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
 | Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional) |
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
@@ -27,6 +27,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files |
 | `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
 | `internal/agent` | guest logic; OS code only in `*_windows.go` behind `sources.go` interfaces |
+| `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
 | `internal/netguard` | listener filter: VM networks only on :8000 / :8080 |
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/` |
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply) |
@@ -34,7 +35,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists. Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |
-| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots |
+| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root) |
 
 ## Landmines
 
@@ -45,6 +46,11 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 - **Windows-only code does not compile on Linux.** `go vet ./...` on Linux
   skips `*_windows.go`; run the GOOS=windows vet in `just check` after touching
   the agent.
+- **Linux persistence rides the "reg" event**: rows with a `PSPath` starting
+  with `/` are autostart files (`agent/persist.go`), shown as "Autostart file
+  written" (`analysis.regCard`). Keep both sides in step.
+- **The Linux agent skips kernel threads** (kthreadd's children): kworkers
+  rename themselves constantly and flooded the process feed.
 - **Guest API and proxy accept only guest -> host traffic** (`internal/netguard`):
   they listen on all addresses but close any connection that is not from a VM
   network to the host's address on it (`vm.Manager.GuestNets`). Tests that

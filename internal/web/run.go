@@ -113,6 +113,19 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	started = true
 	go s.screenshotLoop(ctx, osName, s.d.Cfg.ScreenshotsDir(id))
+	if s.d.PCAP != nil {
+		// Starts after the revert: the guest's first instants after resuming
+		// can be missed, the sample (started later by the analyst) is not.
+		s.mu.Lock()
+		s.loops.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.loops.Done()
+			if err := s.d.PCAP(ctx, filepath.Join(s.d.Cfg.PCAPDir(id), pcapName)); err != nil {
+				s.d.Logf("web: packet capture: %v", err)
+			}
+		}()
+	}
 
 	writeJSON(w, 200, map[string]string{"session": id})
 }

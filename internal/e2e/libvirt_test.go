@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -516,4 +517,20 @@ subprocess.Popen([pglog_path], start_new_session=True)
 	ui("Process tree tab", tab("tree"))
 	time.Sleep(pace)
 	ui("Run tab: click Stop VM", tab("run"), chromedp.Click(chromedp.ID("b-stop")), outHas("Stopping VM for", time.Minute))
+
+	// #29: the run's packets, as the Download PCAP button serves them. The
+	// plain-HTTP request travels guest -> bridge, so its path is in the file.
+	if _, err := exec.LookPath("dumpcap"); err == nil {
+		var pc []byte
+		waitForLong(t, 30*time.Second, "the run's PCAP", func() bool {
+			r, err := http.Get(lvUI + "/api/sessions/" + run.Session + "/pcap")
+			if err != nil {
+				return false
+			}
+			defer r.Body.Close()
+			pc, _ = io.ReadAll(r.Body)
+			return r.StatusCode == 200 && bytes.Contains(pc, []byte("/cherry-http"))
+		}, func() string { return fmt.Sprintf("%d bytes\n%s", len(pc), diag()) })
+		t.Logf("PCAP: %d bytes", len(pc))
+	}
 }

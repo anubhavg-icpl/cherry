@@ -54,7 +54,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	for _, dir := range []string{s.d.Cfg.ScreenshotsDir(id), s.d.Cfg.DropsDir(id)} {
+	for _, dir := range []string{s.d.Cfg.ScreenshotsDir(id), s.d.Cfg.DropsDir(id), s.d.Cfg.PCAPDir(id)} {
 		if err := os.RemoveAll(dir); err != nil {
 			s.d.Logf("web: delete %s: %v", dir, err)
 		}

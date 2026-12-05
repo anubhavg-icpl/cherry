@@ -36,6 +36,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/firewall"
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
 	"github.com/anubhavg-icpl/cherry/internal/netguard"
+	"github.com/anubhavg-icpl/cherry/internal/pcap"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 	"github.com/anubhavg-icpl/cherry/internal/vm"
 	"github.com/anubhavg-icpl/cherry/internal/web"
@@ -109,10 +110,17 @@ func run(root string) error {
 	if err := fwCheck(); err != nil {
 		log.Printf("WARNING: %v. Samples will not run until then.", err)
 	}
+	// Packet capture (#29) needs dumpcap with capture rights; without it runs
+	// still work, with no PCAP (checkRequirements warns).
+	var recordPCAP func(context.Context, string) error
+	if exe, err := exec.LookPath("dumpcap"); err == nil {
+		recordPCAP = pcap.Recorder{Exe: exe, Iface: config.Bridge, GuestPort: config.GuestPort, HostIPs: machines.GuestNets}.Record
+	}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
+		PCAP: recordPCAP,
 	})
 	defer ui.Close()
 
@@ -206,6 +214,9 @@ func checkRequirements(cfg config.Config, lookPath func(string) (string, error))
 	}
 	if _, err := lookPath("vncviewer"); err != nil {
 		warnings = append(warnings, "vncviewer not on PATH: no live VM window (screenshots still work)")
+	}
+	if _, err := lookPath("dumpcap"); err != nil {
+		warnings = append(warnings, "dumpcap not on PATH: runs get no packet capture (install wireshark-cli, or wireshark-common on Debian, and join the wireshark group)")
 	}
 	for _, a := range []string{cfg.AgentExe(), cfg.AgentLinux()} {
 		if _, err := os.Stat(a); err != nil {

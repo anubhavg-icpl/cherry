@@ -1,12 +1,14 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // #22: name and tags round-trip through the session list; bad labels and
@@ -106,5 +108,48 @@ func TestDroppedFileDownloadsAsInertAttachment(t *testing.T) {
 	}
 	if _, err := os.Stat(e.cfg.DropsDir(run.Session)); !os.IsNotExist(err) {
 		t.Fatalf("drops left after delete: %v", err)
+	}
+}
+
+// #29: the run's capture starts with the run and is stopped by Stop (the
+// recorder's context ends), downloads as an attachment, and is deleted with
+// the session.
+func TestPacketCaptureFollowsTheRunAndDownloads(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	stopped, quit := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(quit) }) // runs before the server's Close, so a broken stop fails instead of hanging
+	e.srv.d.PCAP = func(ctx context.Context, path string) error {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte("pcapng-bytes"), 0o644)
+		select {
+		case <-ctx.Done():
+			close(stopped)
+		case <-quit:
+		}
+		return nil
+	}
+	rec := e.do(upload(t, "win11", "s.zip", []byte("z")))
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	path := "/api/sessions/" + run.Session + "/pcap"
+	eventually(t, "the capture file", func() bool { return e.do(httptest.NewRequest("GET", path, nil)).Code == 200 })
+	e.post("/api/stop", `{"os":"win11"}`)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not stop the packet capture")
+	}
+	got := e.do(httptest.NewRequest("GET", path, nil))
+	if got.Body.String() != "pcapng-bytes" || !strings.HasPrefix(got.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("download: %d %q %q", got.Code, got.Body, got.Header().Get("Content-Disposition"))
+	}
+	if c := e.do(httptest.NewRequest("GET", "/api/sessions/..%2f..%2fetc/pcap", nil)).Code; c != 400 && c != 404 {
+		t.Errorf("traversal id: %d", c)
+	}
+	if c := e.do(httptest.NewRequest("DELETE", "/api/sessions/"+run.Session, nil)).Code; c != 200 {
+		t.Fatalf("delete: %d", c)
+	}
+	if _, err := os.Stat(e.cfg.PCAPDir(run.Session)); !os.IsNotExist(err) {
+		t.Fatalf("capture left behind after delete: %v", err)
 	}
 }

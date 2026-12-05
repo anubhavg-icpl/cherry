@@ -18,6 +18,9 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Every run records its packets on the VM network (pcapng, via Wireshark's
+  `dumpcap`, up to 512 MiB, without the agent's own reports): "Download
+  PCAP" next to the report (#29).
 - `just e2e-vm`: Cherry against a real Debian guest under QEMU/KVM, no root
   or libvirt: the agent installed by the UI's command and by the .deb, the
   sample started by typing into the Screen tab, process, autostart, file and

@@ -9,6 +9,10 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
 
 - Go 1.27+ and git
 - KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
+- Optional: Wireshark's `dumpcap`, for a packet capture of every run
+  (`wireshark-cli` on Arch, `wireshark-common` on Debian/Ubuntu); your user
+  must be in the `wireshark` group (`sudo usermod -aG wireshark "$USER"`,
+  then log in again). Without it runs work, with no PCAP.
 - Optional: a VNC viewer on PATH as `vncviewer` (e.g. TigerVNC) for a separate
   VM window. Not needed: the UI's **Screen** tab shows the VM and takes your
   mouse and keyboard.
@@ -183,7 +187,8 @@ this needs `xdg-open` (package xdg-utils), present on desktop installs.
    the user who installed the agent (on Linux the files are given to that user
    and made executable). Run the sample from there; Cherry records processes,
    persistence (registry keys or autostart files), TCP connections, HTTP(S)
-   requests and a screenshot every 3 seconds.
+   requests, every packet on the VM network ("Download PCAP", for Wireshark)
+   and a screenshot every 3 seconds.
 4. Watch the Activity and Process tree tabs. Click "Stop VM" when done. The VM is powered off.
 
 ## Troubleshooting

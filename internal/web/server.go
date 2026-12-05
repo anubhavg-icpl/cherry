@@ -71,6 +71,9 @@ type Deps struct {
 	// Firewall reports why the capture firewall is not in place (nil error =
 	// in place). A sample never runs without it (#23); nil skips the check.
 	Firewall func() error
+	// PCAP records the VM bridge's packets into path until ctx ends (#29,
+	// pcap.Recorder.Record); nil = no packet capture.
+	PCAP func(ctx context.Context, path string) error
 }
 
 // Server implements http.Handler.
@@ -118,6 +121,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("GET /api/sessions/{id}/screenshot", s.handleScreenshot)
 	s.mux.HandleFunc("GET /api/sessions/{id}/report", s.handleReport)
 	s.mux.HandleFunc("GET /api/sessions/{id}/drops/{sha256}", s.handleDrop)
+	s.mux.HandleFunc("GET /api/sessions/{id}/pcap", s.handlePCAP)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handleSetMeta)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("POST /api/ai", s.handleAI)

@@ -35,7 +35,10 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 </div>
 
 <h2>Sample</h2>
-{{with .Sample}}
+{{with .Sample}}{{if .URL}}
+<table><tr><th>URL</th><td class="mono">{{.URL}}</td></tr></table>
+<p class="meta">A URL run: the page was opened in the guest's browser; there is no file to hash.</p>
+{{else}}
 <table>
 <tr><th>File</th><td>{{.Name}}</td></tr>
 <tr><th>Size</th><td>{{.Size}} bytes</td></tr>
@@ -48,7 +51,7 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 <table><tr><th>Name</th><th>Size</th><th>SHA-256</th><th>MD5</th></tr>
 {{range .Files}}<tr><td>{{.Name}}</td><td>{{.Size}}{{if .Truncated}}+ (hashed first part only){{end}}</td><td class="mono">{{.SHA256}}</td><td class="mono">{{.MD5}}</td></tr>{{end}}
 </table>{{end}}
-{{else}}<p class="none">No sample hashes were recorded for this session.</p>{{end}}
+{{end}}{{else}}<p class="none">No sample hashes were recorded for this session.</p>{{end}}
 
 {{range .Lanes}}
 <h2>{{.Name}} ({{len .Cards}})</h2>

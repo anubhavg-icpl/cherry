@@ -18,6 +18,10 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- URL runs: enter a URL instead of choosing a .zip; the guest agent opens it
+  in the logged-in user's default browser (and leaves a shortcut in
+  Desktop/temp), after its baseline so the browser is recorded. Only plain
+  http(s) URLs are accepted (#19).
 - Linux agent packages: `just package` builds a .deb and an .rpm (nfpm);
   installing one sets the agent up with `-host auto` (the guest's default
   gateway), removing it removes the service (#14).

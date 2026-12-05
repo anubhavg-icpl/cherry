@@ -8,7 +8,7 @@
   Render it ONLY via textContent / createTextNode; never innerHTML. The
   browser e2e (internal/e2e/browser_test.go) fails if guest markup executes.
 
-  Contract with tests: element ids (#os #duration #sample #b-run #b-stop #out #replay
+  Contract with tests: element ids (#os #duration #sample #url #b-run #b-stop #out #replay
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|file|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
@@ -16,7 +16,7 @@
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
   [data-tab=run|activity|tree] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
-  "sample" (the server streams).
+  "sample" or "url" (the server streams).
 
   Sections: STYLE (tokens, layout, components) / MARKUP / SCRIPT (api, tabs,
   dialog, actions, state, replay, rendering).
@@ -244,6 +244,11 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
           <span class="hint" id="sample-hint">A .zip archive. It is extracted to the guest's Desktop/temp folder (on Linux, made executable for you).</span>
           <span class="err" id="sample-err" role="alert"></span>
         </div>
+        <div class="field">
+          <label for="url">Or a URL</label>
+          <input type="text" id="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://" aria-describedby="url-hint">
+          <span class="hint" id="url-hint">Opened in the guest's default browser instead of running a file, for phishing pages and drive-by downloads. A shortcut to it is left in Desktop/temp.</span>
+        </div>
         <p class="notice" id="fw-warn" role="alert" hidden></p>
         <div class="actions">
           <button class="btn primary" id="b-run">Run sample</button>
@@ -417,15 +422,17 @@ $("copy-cmd").onclick = async () => {
 action($("b-finish"), "Saving snapshot…", async () => say((await api("POST", "/api/finish", { os: osv() })).message));
 action($("b-stop"), "Stopping…", async () => { say((await api("POST", "/api/stop", { os: osv() })).message); await loadSessions(); });
 action($("b-run"), "Starting…", async () => {
-  const f = $("sample").files[0];
-  if (!f) { $("sample-err").textContent = "Choose a .zip sample to run."; $("sample").focus(); return; }
-  say("Uploading " + f.name + " and starting " + osLabel(osv()) + "…");
+  const f = $("sample").files[0], u = $("url").value.trim();
+  if (f && u) { $("sample-err").textContent = "Choose a .zip or enter a URL, not both."; $("url").focus(); return; }
+  if (!f && !u) { $("sample-err").textContent = "Choose a .zip sample or enter a URL to run."; $("sample").focus(); return; }
+  const what = f ? f.name : u;
+  say((f ? "Uploading " + f.name + " and starting " : "Opening " + u + " on ") + osLabel(osv()) + "…");
   const fd = new FormData();
-  fd.append("os", osv());      // os and duration must come before the file: the server streams
+  fd.append("os", osv());      // os and duration must come before the file or URL: the server streams
   fd.append("duration", $("duration").value);
-  fd.append("sample", f);
+  if (f) fd.append("sample", f); else fd.append("url", u);
   const r = await api("POST", "/api/run", fd);
-  say("Running " + f.name + " on " + osLabel(osv()) + ". Session " + r.session + ".\nActivity shows what it does as it happens.");
+  say("Running " + what + " on " + osLabel(osv()) + ". Session " + r.session + ".\nActivity shows what it does as it happens.");
   sel.value = ""; slider.disabled = true;
   await loadSessions();
 });
@@ -594,8 +601,9 @@ function renderView(v) {
     $("verdict-level").textContent = { malicious: "Malicious activity", suspicious: "Suspicious activity", none: "No threats detected by the rules" }[vd.level] || vd.level;
     $("verdict-reasons").replaceChildren(...(vd.reasons || []).map(r => el("li", null, r)));
     const sm = v.sample, sid = $("sample-id");
-    sid.hidden = !(sm && sm.sha256);
-    if (sm && sm.sha256) sid.textContent = (sm.name || "sample") + " · SHA-256 " + sm.sha256;
+    sid.hidden = !(sm && (sm.sha256 || sm.url));
+    if (sm && sm.url) sid.textContent = "URL run · " + sm.url;
+    else if (sm && sm.sha256) sid.textContent = (sm.name || "sample") + " · SHA-256 " + sm.sha256;
     box.hidden = false;
   }
   $("act-hint").textContent = v.duration == null

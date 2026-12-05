@@ -115,3 +115,16 @@ func TestReportRefusesBadFormatsAndEmptySessions(t *testing.T) {
 		}
 	}
 }
+
+// #19: a URL run's report names the URL (escaped) instead of file hashes.
+func TestReportOfAURLRunShowsTheURL(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	e.srv.d.Builder = viewBuilder{}
+	rec := e.do(urlRun(t, "win11", "https://phish.example/a?x=%3Cb%3E&y=1"))
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	body := e.do(httptest.NewRequest("GET", "/api/sessions/"+run.Session+"/report?format=html", nil)).Body.String()
+	if !strings.Contains(body, "https://phish.example/a?x=%3Cb%3E&amp;y=1") || !strings.Contains(body, "A URL run") || strings.Contains(body, "SHA-256</th>") {
+		t.Fatalf("report:\n%s", body)
+	}
+}

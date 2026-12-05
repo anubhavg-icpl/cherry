@@ -165,7 +165,7 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	uiSrv := httptest.NewServer(ui)
 	defer uiSrv.Close()
 	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(),
-		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
+		SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
 	defer guestSrv.Close()
 	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
 		if _, active := store.Current(); !active {
@@ -184,9 +184,11 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	win := &winFake{procs: []agent.Proc{{PID: 4, Name: "System"}, {PID: 100, PPID: 4, Name: "explorer.exe", Path: `C:\Windows\explorer.exe`}}}
 	desktop := t.TempDir()
 	appdata := t.TempDir() // the agent's watched folder (#18)
+	opened := make(chan string, 4)
 	ag, err := agent.New(agent.Config{BaseURL: guestSrv.URL, Dest: desktop,
 		Sources: agent.Sources{Procs: win, Net: win, Reg: win}, Logf: t.Logf,
 		Files:    []agent.FileRoot{{Dir: appdata, Depth: 3}},
+		OpenURL:  func(u, _ string) error { opened <- u; return nil }, // no real browser on the test machine
 		PollIdle: 100 * time.Millisecond, PollActive: 200 * time.Millisecond,
 		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond, FileEvery: 100 * time.Millisecond})
 	if err != nil {
@@ -539,6 +541,35 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	}
 	if evs, _ := store.Load(id); len(evs) != 0 {
 		t.Fatalf("deleted session still has %d events on disk", len(evs))
+	}
+
+	// Step 11 (#19): a URL run from the Run tab: the agent opens exactly that
+	// URL, and the Activity tab names the run by its URL.
+	const phish = "https://phish.example/login?next=%2Fhome"
+	if err := chromedp.Do(bctx,
+		chromedp.EmulateViewport(1280, 900),
+		tab("run"),
+		chromedp.Evaluate[chromedp.Void](`document.getElementById("sample").value = ""`),
+		chromedp.SetValue(chromedp.ID("url"), phish),
+		chromedp.Click(chromedp.ID("b-run")),
+		waitJS(`document.getElementById("out").textContent.includes("Running https://phish.example/login")`),
+	); err != nil {
+		t.Fatalf("URL run from the UI: %v (out %q)", err, text("out"))
+	}
+	select {
+	case u := <-opened:
+		if u != phish {
+			t.Fatalf("agent opened %q, want %q", u, phish)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the agent never opened the submitted URL")
+	}
+	if err := chromedp.Do(bctx, tab("activity"),
+		waitJS(`document.getElementById("sample-id").textContent === "URL run · `+phish+`"`)); err != nil {
+		t.Fatalf("URL run not shown on Activity: %v (%q)", err, text("sample-id"))
+	}
+	if r := must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"win10"}`))); r.StatusCode != 200 {
+		t.Fatalf("stop URL run: %d", r.StatusCode)
 	}
 
 	dialogMu.Lock()

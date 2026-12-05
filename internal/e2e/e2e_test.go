@@ -96,7 +96,7 @@ func TestGuestTelemetryAndHTTPCaptureReachTheAnalystUI(t *testing.T) {
 	defer uiSrv.Close()
 
 	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(),
-		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand}).Handler())
+		SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand}).Handler())
 	defer guestSrv.Close()
 
 	proxy := capture.NewProxy(ca, func(typ string, data []byte) error { _, err := store.Append(typ, data); return err })

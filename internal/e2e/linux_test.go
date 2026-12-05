@@ -64,7 +64,7 @@ func TestLinuxGuestRealAgentEndToEnd(t *testing.T) {
 	uiSrv := httptest.NewServer(ui)
 	defer uiSrv.Close()
 	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(),
-		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
+		SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
 	defer guestSrv.Close()
 
 	// The bootstrap a Linux guest is told to run fetches the Linux agent.

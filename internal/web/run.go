@@ -6,7 +6,7 @@
 //   - The upload is streamed multipart -> temp file -> rename onto CurrentZip:
 //     samples can be huge (never held in memory) and the guest downloading
 //     CurrentZip must never see a half-written file.
-//   - The "os" form field must precede "sample" in the body: a streaming
+//   - The "os" form field must precede "sample" (or "url", #19) in the body: a streaming
 //     reader can't look ahead, and the OS must be validated before any bytes
 //     hit disk. The page appends fields in that order.
 //   - Stop never waits on the VM: VM.Stop runs in its own goroutine.
@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anubhavg-icpl/cherry/internal/runurl"
 	"github.com/anubhavg-icpl/cherry/internal/sample"
 )
 
@@ -58,7 +59,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusPreconditionFailed, "will not run a sample: "+err.Error())
 		return
 	}
-	osName, dur, upName, err := s.receiveUpload(r)
+	osName, dur, upName, runURL, err := s.receiveUpload(r)
 	if err != nil {
 		code := 500
 		if errors.Is(err, errBadUpload) {
@@ -69,7 +70,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Hash before booting: the IOCs are recorded even if the guest never
 	// reports (#21). A failure only loses the hashes, never the run.
-	info, infoErr := sample.Describe(s.d.Cfg.CurrentZip(), upName)
+	info, infoErr := sample.Info{Name: runURL, URL: runURL, Files: []sample.File{}}, error(nil)
+	if runURL == "" {
+		info, infoErr = sample.Describe(s.d.Cfg.CurrentZip(), upName)
+	}
 	if err := s.d.VM.Run(osName); err != nil {
 		writeErr(w, 500, "failed to start VM: "+err.Error())
 		return
@@ -119,21 +123,22 @@ const (
 	maxRunSecs = 30 * 60 // also the cap on time left after extending
 )
 
-// receiveUpload streams the multipart body and returns the validated OS,
-// run limit (0 = none) and the upload's base file name.
-func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, string, error) {
+// receiveUpload streams the multipart body and returns the validated OS, run
+// limit (0 = none), and either the upload's base file name or the URL of a
+// URL run (#19: a "url" field in place of "sample").
+func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, string, string, error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return "", 0, "", fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
+		return "", 0, "", "", fmt.Errorf("%w: expected multipart form: %v", errBadUpload, err)
 	}
 	osName, dur := "", time.Duration(0)
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
-			return "", 0, "", fmt.Errorf("%w: missing sample file", errBadUpload)
+			return "", 0, "", "", fmt.Errorf("%w: missing sample file", errBadUpload)
 		}
 		if err != nil {
-			return "", 0, "", fmt.Errorf("%w: %v", errBadUpload, err)
+			return "", 0, "", "", fmt.Errorf("%w: %v", errBadUpload, err)
 		}
 		switch part.FormName() {
 		case "os":
@@ -143,20 +148,33 @@ func (s *Server) receiveUpload(r *http.Request) (string, time.Duration, string, 
 			b, _ := io.ReadAll(io.LimitReader(part, 16))
 			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 			if err != nil || n != 0 && (n < minRunSecs || n > maxRunSecs) {
-				return "", 0, "", fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
+				return "", 0, "", "", fmt.Errorf("%w: duration must be 0 (no limit) or %d..%d seconds", errBadUpload, minRunSecs, maxRunSecs)
 			}
 			dur = time.Duration(n) * s.unit
+		case "url":
+			if !validOS(osName) {
+				return "", 0, "", "", fmt.Errorf("%w: unsupported os (send os before url)", errBadUpload)
+			}
+			raw, _ := io.ReadAll(io.LimitReader(part, runurl.MaxLen+1))
+			u, err := runurl.Check(strings.TrimSpace(string(raw)))
+			if err != nil {
+				return "", 0, "", "", fmt.Errorf("%w: %v", errBadUpload, err)
+			}
+			if err := s.saveURL(u); err != nil {
+				return "", 0, "", "", err
+			}
+			return osName, dur, "", u, nil
 		case "sample":
 			if !validOS(osName) {
-				return "", 0, "", fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
+				return "", 0, "", "", fmt.Errorf("%w: unsupported os (send os before sample)", errBadUpload)
 			}
 			if !strings.EqualFold(filepath.Ext(part.FileName()), ".zip") {
-				return "", 0, "", fmt.Errorf("%w: sample must be a .zip", errBadUpload)
+				return "", 0, "", "", fmt.Errorf("%w: sample must be a .zip", errBadUpload)
 			}
 			if err := s.saveZip(part); err != nil {
-				return "", 0, "", err
+				return "", 0, "", "", err
 			}
-			return osName, dur, filepath.Base(part.FileName()), nil
+			return osName, dur, filepath.Base(part.FileName()), "", nil
 		}
 	}
 }
@@ -199,7 +217,30 @@ func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"remaining_ms": s.deadline.Sub(s.now()).Milliseconds()})
 }
 
+// saveURL makes this a URL run: the guest finds the URL at /url and no zip
+// at /download (a stale zip would otherwise be unpacked into the run).
+func (s *Server) saveURL(u string) error {
+	dst := s.d.Cfg.CurrentURL()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst+".part", []byte(u), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(dst+".part", dst); err != nil {
+		return err
+	}
+	if err := os.Remove(s.d.Cfg.CurrentZip()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (s *Server) saveZip(src io.Reader) error {
+	// A file run: a URL left from an earlier URL run must not be opened too.
+	if err := os.Remove(s.d.Cfg.CurrentURL()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	dst := s.d.Cfg.CurrentZip()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err

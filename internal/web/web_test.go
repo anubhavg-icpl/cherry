@@ -559,3 +559,51 @@ func TestNoSampleRunsWithoutTheFirewall(t *testing.T) {
 		t.Fatalf("run after applying: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func urlRun(t *testing.T, osName, u string) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	mw.WriteField("os", osName)
+	mw.WriteField("url", u)
+	mw.Close()
+	req := httptest.NewRequest("POST", "/api/run", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
+}
+
+// #19: a URL run serves the URL (and no stale zip) to the guest and records
+// the URL as the run's sample; a bad URL is refused before the VM starts; a
+// later file run removes the URL so it is not opened again.
+func TestURLRunReplacesTheSampleAndIsValidated(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	os.MkdirAll(filepath.Dir(e.cfg.CurrentZip()), 0o755)
+	os.WriteFile(e.cfg.CurrentZip(), []byte("stale"), 0o644)
+	if rec := e.do(urlRun(t, "win11", "javascript:alert(1)")); rec.Code != 400 || e.vm.runs.Load() != 0 {
+		t.Fatalf("bad url: %d %s (runs %d)", rec.Code, rec.Body, e.vm.runs.Load())
+	}
+	rec := e.do(urlRun(t, "win11", "https://phish.example/login"))
+	if rec.Code != 200 {
+		t.Fatalf("url run: %d %s", rec.Code, rec.Body)
+	}
+	if b, _ := os.ReadFile(e.cfg.CurrentURL()); string(b) != "https://phish.example/login" {
+		t.Fatalf("current.url = %q", b)
+	}
+	if _, err := os.Stat(e.cfg.CurrentZip()); !os.IsNotExist(err) {
+		t.Fatal("stale zip still served on a URL run")
+	}
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	evs, _ := e.st.Load(run.Session)
+	if len(evs) != 1 || evs[0].Type != "sample" || !strings.Contains(string(evs[0].Data), `"url":"https://phish.example/login"`) {
+		t.Fatalf("sample event: %+v", evs)
+	}
+	e.post("/api/stop", `{"os":"win11"}`)
+	eventually(t, "the stop", func() bool { return e.vm.stops.Load() == 1 })
+	if rec := e.do(upload(t, "win11", "s.zip", []byte("z"))); rec.Code != 200 {
+		t.Fatalf("file run: %d", rec.Code)
+	}
+	if _, err := os.Stat(e.cfg.CurrentURL()); !os.IsNotExist(err) {
+		t.Fatal("URL left over into a file run")
+	}
+}

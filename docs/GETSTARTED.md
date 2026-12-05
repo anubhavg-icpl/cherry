@@ -168,6 +168,13 @@ Click "Save snapshot" (step 3 of "Prepare the VM"). Every run starts by revertin
 
 ## Run a sample
 
+To open a URL instead (phishing pages, drive-by downloads), type it under
+"Or a URL" and leave the file empty. The agent opens it in the browser of the
+user logged in on the VM screen (log in before running) and leaves a shortcut
+to it in Desktop/temp. Only `http://` and `https://` URLs are accepted, and
+characters such as spaces or quotes must be percent-encoded. On Linux guests
+this needs `xdg-open` (package xdg-utils), present on desktop installs.
+
 1. Put the sample(s) in a .zip.
 2. On the Run tab, pick the guest system, choose the .zip, click "Run sample".
 3. The agent downloads the zip and extracts it to the Desktop `temp` folder of

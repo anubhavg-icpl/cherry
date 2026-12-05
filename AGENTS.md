@@ -34,6 +34,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply); `/run` stamp + boot unit |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
 | `packaging/` | nfpm .deb/.rpm of the Linux agent + maintainer scripts (`just package`) |
+| `internal/runurl` | the one URL check for URL runs (host and agent; it becomes a guest command-line arg) |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |

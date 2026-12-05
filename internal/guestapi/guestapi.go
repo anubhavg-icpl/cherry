@@ -6,7 +6,8 @@
 //	GET  /agent-linux      the Linux guest agent (cmd/cherry-agent, GOOS=linux static build)
 //	GET  /install          the bootstrap one-liners, Windows and Linux (vm.InstallCommand)
 //	GET  /currentsession*  keepalive; body is the session uuid, or exactly "no"
-//	GET  /download*        the sample zip (db/current.zip)
+//	GET  /download*        the sample zip (db/current.zip); 404 on a URL run
+//	GET  /url              a URL run's URL as text (db/current.url, #19); 404 on a file run
 //	GET  /ca.cer           DER root CA of the host MITM proxy, for certutil -addstore root
 //	POST /api/post/<type>  keepalive; body is one JSON value, appended as an event; reply "Data received".
 //	                       Outside an active session: 409, nothing stored.
@@ -40,6 +41,7 @@ type Server struct {
 	AgentExe       string                             // path to the built cherry-agent.exe
 	AgentLinux     string                             // path to the built Linux agent
 	SampleZip      string                             // path to db/current.zip
+	RunURL         string                             // path to db/current.url
 	CACert         []byte                             // DER; nil disables /ca.cer
 	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
 	DropsDir       func(session string) string        // config.DropsDir; nil refuses drops
@@ -60,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /ca.cer", s.ca)
 	mux.HandleFunc("POST /api/post/{typ}", s.post)
 	mux.HandleFunc("POST /api/drop", s.drop)
+	mux.HandleFunc("GET /url", s.runURL)
 	// Prefix routes: the guest protocol has always matched these with startswith, so
 	// keep accepting query strings or suffixes after them.
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -133,6 +136,18 @@ func (s *Server) current(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	text(w, []byte("no"))
+}
+
+// runURL serves the URL only while a session runs: a guest polling between
+// runs must not reopen the last one.
+func (s *Server) runURL(w http.ResponseWriter, r *http.Request) {
+	s.Store.Touch()
+	b, err := os.ReadFile(s.RunURL)
+	if _, active := s.Store.Current(); err != nil || !active || s.RunURL == "" {
+		http.NotFound(w, r)
+		return
+	}
+	text(w, b)
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {

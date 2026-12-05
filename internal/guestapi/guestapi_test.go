@@ -16,7 +16,7 @@ func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st := session.NewStore(filepath.Join(dir, "sessions"))
-	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"),
+	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"), RunURL: filepath.Join(dir, "current.url"),
 		CACert: []byte{0x30, 0x82}, InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip },
 		DropsDir: func(id string) string { return filepath.Join(dir, "drops", id) }}
 	ts := httptest.NewServer(s.Handler())
@@ -184,5 +184,23 @@ func TestDownloadWithoutSampleIs404AndServesZipAfterUpload(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "current.zip"), []byte("PK\x03\x04zip"), 0o644)
 	if code, body := get(t, ts.URL+"/download"); code != 200 || body != "PK\x03\x04zip" {
 		t.Fatalf("got %d %q", code, body)
+	}
+}
+
+// #19: the run's URL is served only during an active session (a guest
+// polling between runs must not reopen the last URL) and 404s on file runs.
+func TestRunURLIsServedOnlyDuringAURLRun(t *testing.T) {
+	ts, st, dir := newServer(t)
+	os.WriteFile(filepath.Join(dir, "current.url"), []byte("https://phish.example/"), 0o644)
+	if code, _ := get(t, ts.URL+"/url"); code != 404 {
+		t.Fatalf("no session: %d", code)
+	}
+	st.Start()
+	if code, body := get(t, ts.URL+"/url"); code != 200 || body != "https://phish.example/" {
+		t.Fatalf("url run: %d %q", code, body)
+	}
+	os.Remove(filepath.Join(dir, "current.url"))
+	if code, _ := get(t, ts.URL+"/url"); code != 404 {
+		t.Fatalf("file run: %d", code)
 	}
 }

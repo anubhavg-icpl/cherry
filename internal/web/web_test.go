@@ -89,6 +89,9 @@ func newEnv(t *testing.T, ai fakeAI) *env {
 }
 
 func (e *env) do(req *http.Request) *httptest.ResponseRecorder {
+	if req.Host == "example.com" { // httptest.NewRequest's default; the UI only answers on local addresses
+		req.Host = "127.0.0.1:5006"
+	}
 	rec := httptest.NewRecorder()
 	e.srv.ServeHTTP(rec, req)
 	return rec
@@ -328,5 +331,44 @@ func TestFirstScreenshotIsTakenImmediatelyOnRun(t *testing.T) {
 	}
 	if e.vm.shots.Load() < 1 {
 		t.Fatal("no screenshot until the first interval elapsed")
+	}
+}
+
+// A page on another site can submit a form to 127.0.0.1:5006 (no CORS
+// preflight for multipart). It must not be able to start a run (#12).
+func TestCrossSiteRunRequestIsRejected(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	req := upload(t, "win10", "a.zip", []byte("1"))
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	if rec := e.do(req); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site run: %d, want 403", rec.Code)
+	}
+	if e.vm.runs.Load() != 0 {
+		t.Fatal("cross-site request started the VM")
+	}
+	same := upload(t, "win10", "a.zip", []byte("1"))
+	same.Header.Set("Sec-Fetch-Site", "same-origin")
+	if rec := e.do(same); rec.Code != 200 {
+		t.Fatalf("same-origin run: %d, want 200", rec.Code)
+	}
+}
+
+// DNS rebinding: evil.example resolves to 127.0.0.1, so the browser sees the
+// requests as same-origin, but the Host header still names evil.example.
+func TestReboundHostnameIsRefused(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	for host, want := range map[string]int{
+		"evil.example:5006":   http.StatusMisdirectedRequest,
+		"localhost.evil.test": http.StatusMisdirectedRequest,
+		"127.0.0.1:5006":      200,
+		"localhost:5006":      200,
+		"[::1]:5006":          200,
+	} {
+		req := httptest.NewRequest("GET", "/api/state", nil)
+		req.Host = host
+		if rec := e.do(req); rec.Code != want {
+			t.Errorf("Host %q: %d, want %d", host, rec.Code, want)
+		}
 	}
 }

@@ -18,7 +18,10 @@ import (
 	"embed"
 	"encoding/json"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,6 +81,8 @@ type Server struct {
 	cancel  context.CancelFunc // stops the screenshot loop
 
 	loops sync.WaitGroup
+
+	guarded http.Handler // mux behind cross-origin protection; see ServeHTTP
 }
 
 func New(d Deps) *Server {
@@ -97,10 +102,39 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("GET /api/sessions/{id}/view", s.handleView)
 	s.mux.HandleFunc("GET /api/sessions/{id}/screenshot", s.handleScreenshot)
 	s.mux.HandleFunc("POST /api/ai", s.handleAI)
+	s.guarded = http.NewCrossOriginProtection().Handler(s.mux)
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// ServeHTTP guards every request before routing (issue #12): the UI drives a
+// VM that runs malware, so no other web page may use it.
+//   - Host must be an IP literal or "localhost". A DNS-rebinding page reaches
+//     127.0.0.1 under ITS OWN domain name, so its requests carry that name and
+//     are refused (421), including GETs that would leak session data.
+//   - Unsafe methods must be same-origin (http.CrossOriginProtection, using
+//     Sec-Fetch-Site / Origin), so a cross-site form cannot start a run.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !localHost(r.Host) {
+		http.Error(w, "Cherry answers only on its own address, e.g. http://127.0.0.1:5006", http.StatusMisdirectedRequest)
+		return
+	}
+	s.guarded.ServeHTTP(w, r)
+}
+
+// localHost reports whether a Host header names this machine by address or as
+// "localhost" (never by a domain name an attacker could point here).
+func localHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport // no port
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	_, err = netip.ParseAddr(host)
+	return err == nil
+}
 
 // Close stops the screenshot loop and waits for it, so no file is written
 // after the caller tears the data directory down.

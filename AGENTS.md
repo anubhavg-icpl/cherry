@@ -54,6 +54,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
   after every boot or guest HTTP is not captured.
 - **The MITM CA is baked into the VM snapshot.** Deleting `config/ca/` means
   re-running the agent install in the guest and re-taking "Save snapshot".
+- **The UI refuses other sites** (`web.Server.ServeHTTP`): Host must be an IP
+  literal or `localhost` (anti DNS rebinding, 421), and POSTs must be
+  same-origin (`http.CrossOriginProtection`, 403). Tests built with
+  `httptest.NewRequest` must set a local Host (the web env helper does).
 - **Event data is attacker-controlled** (malware in the guest writes it). The
   UI renders it with `textContent` only; analysis never resolves guest-supplied
   hostnames (DNS leaks and stalls).

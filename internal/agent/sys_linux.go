@@ -56,6 +56,14 @@ func DefaultHome() string {
 		}
 	}
 	h, _ := os.UserHomeDir()
+	if os.Geteuid() == 0 { // root without SUDO_USER: a package install
+		if f, err := os.Open("/etc/passwd"); err == nil {
+			defer f.Close()
+			if g := guessHome(f, func(d string) bool { fi, err := os.Stat(d); return err == nil && fi.IsDir() }); g != "" {
+				return g
+			}
+		}
+	}
 	return h
 }
 
@@ -105,13 +113,16 @@ func Install(hostIP, home string) error {
 	if err != nil {
 		return err
 	}
-	if err := installBinary(self, linuxBin); err != nil {
+	bin := linuxBin
+	if packagedBin(self) {
+		bin = self // the .deb/.rpm owns it; a copy would outlive the package
+	} else if err := installBinary(self, linuxBin); err != nil {
 		return err
 	}
 	if err := trustHostCALinux(fmt.Sprintf("http://%s:%d/ca.cer", hostIP, config.GuestPort)); err != nil {
 		return fmt.Errorf("install host CA: %w", err)
 	}
-	if err := os.WriteFile(linuxUnit, []byte(unitFile(linuxBin, hostIP, home)), 0o644); err != nil {
+	if err := os.WriteFile(linuxUnit, []byte(unitFile(bin, hostIP, home)), 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", linuxService}, {"restart", linuxService}} {

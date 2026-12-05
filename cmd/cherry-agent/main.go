@@ -26,7 +26,10 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/config"
 )
 
-const usage = "usage: cherry-agent install|uninstall|run -host <ip> [-home <profile dir>]"
+const usage = "usage: cherry-agent install|uninstall|run -host <ip>|auto [-home <profile dir>]"
+
+// autoHost is a variable so tests can resolve "auto" without a routing table.
+var autoHost = agent.AutoHost
 
 // actions are the side effects behind each subcommand, injectable so the
 // argument handling is tested without touching the SCM or the network.
@@ -49,12 +52,19 @@ func dispatch(args []string, a actions) error {
 		return errors.New(usage)
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	host := fs.String("host", "", "Cherry host IP (the bridge address the guest can reach)")
+	host := fs.String("host", "", `Cherry host IP (the bridge address the guest can reach); "auto" = the default gateway (Linux)`)
 	homeFlag := fs.String("home", agent.DefaultHome(), "profile directory whose Desktop receives samples")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	needHost := func() error {
+		if *host == "auto" {
+			ip, err := autoHost()
+			if err != nil {
+				return err
+			}
+			*host = ip
+		}
 		// The host lands in URLs and in the service's command line, so only a
 		// literal IP is accepted (the bridge address; there is no DNS for it).
 		if _, err := netip.ParseAddr(*host); err != nil {

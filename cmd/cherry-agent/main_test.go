@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -61,5 +62,24 @@ func TestUnknownCommandIsError(t *testing.T) {
 	var r recorder
 	if err := dispatch([]string{"pwn"}, r.actions()); err == nil || len(r.calls) != 0 {
 		t.Fatalf("err %v calls %v", err, r.calls)
+	}
+}
+
+// #14: package installs pass -host auto; it resolves to an IP before any
+// action runs, and a failed lookup stops with a usable message.
+func TestHostAutoResolvesBeforeTheAction(t *testing.T) {
+	old := autoHost
+	t.Cleanup(func() { autoHost = old })
+	autoHost = func() (string, error) { return "192.168.222.1", nil }
+	var r recorder
+	if err := dispatch([]string{"install", "-host", "auto", "-home", "/home/a"}, r.actions()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.calls, "|") != "install 192.168.222.1 /home/a" {
+		t.Fatalf("calls = %v", r.calls)
+	}
+	autoHost = func() (string, error) { return "", errors.New("no default gateway: pass -host <Cherry host IP>") }
+	if err := dispatch([]string{"install", "-host", "auto"}, r.actions()); err == nil || !strings.Contains(err.Error(), "pass -host") || len(r.calls) != 1 {
+		t.Fatalf("failed lookup: %v, calls %v", err, r.calls)
 	}
 }

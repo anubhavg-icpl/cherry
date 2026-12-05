@@ -5,10 +5,15 @@
 package agent
 
 import (
+	"bufio"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -92,3 +97,76 @@ func firefoxPolicy() []byte {
 	}}, "", "  ")
 	return append(b, '\n')
 }
+
+// defaultGateway reads /proc/net/route (IPv4) and returns the gateway of
+// the lowest-metric up default route. On a Cherry guest that is the host:
+// libvirt's NAT network routes through the bridge address, where Cherry's
+// guest API listens. Used by `-host auto` (package installs, #14).
+func defaultGateway(r io.Reader) (netip.Addr, error) {
+	const rtfUp, rtfGateway = 0x1, 0x2
+	var best netip.Addr
+	bestMetric := -1
+	sc := bufio.NewScanner(r)
+	sc.Scan() // header
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 8 || f[1] != "00000000" || f[7] != "00000000" {
+			continue
+		}
+		flags, err1 := strconv.ParseUint(f[3], 16, 32)
+		gw, err2 := strconv.ParseUint(f[2], 16, 32)
+		metric, err3 := strconv.Atoi(f[6])
+		if err1 != nil || err2 != nil || err3 != nil || flags&(rtfUp|rtfGateway) != rtfUp|rtfGateway || gw == 0 {
+			continue
+		}
+		if bestMetric < 0 || metric < bestMetric {
+			// the kernel prints the address in host (little-endian) byte order
+			best = netip.AddrFrom4([4]byte{byte(gw), byte(gw >> 8), byte(gw >> 16), byte(gw >> 24)})
+			bestMetric = metric
+		}
+	}
+	if !best.IsValid() {
+		return netip.Addr{}, errors.New("no default gateway: pass -host <Cherry host IP>")
+	}
+	return best, sc.Err()
+}
+
+// AutoHost resolves `-host auto` from the live routing table (Linux).
+func AutoHost() (string, error) {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return "", errors.New("-host auto needs /proc/net/route (Linux guests); pass -host <Cherry host IP>")
+	}
+	defer f.Close()
+	gw, err := defaultGateway(f)
+	return gw.String(), err
+}
+
+// guessHome picks the analyst's home from /etc/passwd when nothing names
+// the user (a package install under plain root): the first account with a
+// login-range UID (1000..59999) whose home exists. "" when there is none.
+func guessHome(passwd io.Reader, exists func(string) bool) string {
+	sc := bufio.NewScanner(passwd)
+	for sc.Scan() {
+		f := strings.Split(sc.Text(), ":")
+		if len(f) < 7 {
+			continue
+		}
+		uid, err := strconv.Atoi(f[2])
+		if err != nil || uid < 1000 || uid >= 60000 || !strings.HasPrefix(f[5], "/") {
+			continue
+		}
+		if strings.HasSuffix(f[6], "/nologin") || strings.HasSuffix(f[6], "/false") {
+			continue
+		}
+		if exists(f[5]) {
+			return f[5]
+		}
+	}
+	return ""
+}
+
+// packagedBin reports whether exe is where the .deb/.rpm puts the agent
+// (packaging/nfpm.yaml): then the package manager owns the file, and
+// install must run it in place rather than copy it to linuxBin.
+func packagedBin(exe string) bool { return exe == "/usr/bin/cherry-agent" }

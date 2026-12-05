@@ -50,3 +50,20 @@ func TestOnlyThePackagedPathIsRunInPlace(t *testing.T) {
 		t.Fatal("packagedBin")
 	}
 }
+
+// A root service reaching the analyst's desktop needs their session bus and
+// display: Wayland socket picked (not its .lock), Xauthority only if present.
+func TestDesktopEnvReachesTheUsersSession(t *testing.T) {
+	env := strings.Join(desktopEnv(1000, "analyst", "/home/analyst", "/run/user/1000",
+		[]string{"bus", "wayland-0.lock", "wayland-0", "pulse"},
+		func(p string) bool { return p == "/home/analyst/.Xauthority" }), "\n")
+	for _, want := range []string{"HOME=/home/analyst", "USER=analyst", "XDG_RUNTIME_DIR=/run/user/1000",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0\n", "XAUTHORITY=/home/analyst/.Xauthority"} {
+		if !strings.Contains(env+"\n", want) {
+			t.Errorf("env lacks %q:\n%s", want, env)
+		}
+	}
+	if env := strings.Join(desktopEnv(1000, "a", "/home/a", "/run/user/1000", []string{"bus"}, func(string) bool { return false }), " "); strings.Contains(env, "WAYLAND") || strings.Contains(env, "XAUTHORITY") {
+		t.Errorf("X11 without Xauthority: %s", env)
+	}
+}

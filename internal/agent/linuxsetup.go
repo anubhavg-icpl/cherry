@@ -170,3 +170,32 @@ func guessHome(passwd io.Reader, exists func(string) bool) string {
 // (packaging/nfpm.yaml): then the package manager owns the file, and
 // install must run it in place rather than copy it to linuxBin.
 func packagedBin(exe string) bool { return exe == "/usr/bin/cherry-agent" }
+
+// desktopEnv is the environment a program needs to reach uid's graphical
+// session from a root service: the session bus and display sockets live
+// in the user's runtime dir (/run/user/<uid>). runtimeEntries are that
+// dir's names. Wayland is preferred when a socket exists; DISPLAY=:0 also
+// lets X11 sessions and Xwayland-only apps work. XAUTHORITY is set only
+// when the file exists.
+func desktopEnv(uid int, user, home, runtimeDir string, runtimeEntries []string, exists func(string) bool) []string {
+	env := []string{
+		"HOME=" + home, "USER=" + user, "LOGNAME=" + user,
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"XDG_RUNTIME_DIR=" + runtimeDir,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDir + "/bus",
+		"DISPLAY=:0",
+	}
+	for _, n := range runtimeEntries {
+		if strings.HasPrefix(n, "wayland-") && !strings.HasSuffix(n, ".lock") {
+			env = append(env, "WAYLAND_DISPLAY="+n)
+			break
+		}
+	}
+	for _, xa := range []string{runtimeDir + "/gdm/Xauthority", home + "/.Xauthority"} {
+		if exists(xa) {
+			env = append(env, "XAUTHORITY="+xa)
+			break
+		}
+	}
+	return env
+}

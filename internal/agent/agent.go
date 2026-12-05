@@ -3,7 +3,8 @@
 //
 // WIRE CONTRACT with internal/guestapi (change both together): poll
 // GET /currentsession (body = session id or exactly "no"), fetch GET /download
-// (sample zip), POST JSON to /api/post/<proctree|proc|reg|net|file>, POST
+// (sample zip) or, on a URL run, GET /url (openurl.go), POST JSON to
+// /api/post/<proctree|proc|reg|net|file>, POST
 // raw dropped-file bytes to /api/drop (files.go).
 //
 // Behaviour kept from the script on purpose: samples are only extracted, never
@@ -39,6 +40,9 @@ type Config struct {
 	Dest    string // sample extraction folder (script: %USERPROFILE%\Desktop\temp)
 	Sources Sources
 	Files   []FileRoot // watched for file activity (files.go); none = not watched
+	// OpenURL opens a URL run's URL as the owner of home (openurl.go); nil =
+	// this OS's browser launcher. Tests set it so no real browser starts.
+	OpenURL func(url, home string) error
 	Logf    func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
@@ -110,12 +114,24 @@ func (a *Agent) sessionActive(ctx context.Context) bool {
 }
 
 func (a *Agent) runSession(ctx context.Context) {
-	if err := a.fetchSample(ctx); err != nil {
-		a.cfg.Logf("sample: %v", err) // keep monitoring: the script did too
+	runURL, isURL := a.fetchRunURL(ctx)
+	if !isURL {
+		if err := a.fetchSample(ctx); err != nil {
+			a.cfg.Logf("sample: %v", err) // keep monitoring: the script did too
+		}
 	}
 	cctx, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	a.startCollectors(cctx, &wg)
+	primed := a.startCollectors(cctx, &wg)
+	if isURL {
+		// Only once every collector has its baseline: a browser started
+		// earlier would be part of the baseline and never reported.
+		select {
+		case <-primed:
+			a.openRunURL(runURL)
+		case <-ctx.Done():
+		}
+	}
 	for {
 		sleep(ctx, a.cfg.PollActive)
 		if ctx.Err() != nil || !a.sessionActive(ctx) {
@@ -171,18 +187,27 @@ var handOver = func(dest string) error { return nil }
 
 // === collectors ===
 
-func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
+// startCollectors starts one goroutine per collector; the returned channel
+// closes when each has finished its first (baseline) tick.
+func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan struct{} {
 	s := a.cfg.Sources
+	var first sync.WaitGroup
+	primed := make(chan struct{})
 	var pd procDiff
 	var rd regDiff
 	nd := netDiff{hostIP: a.hostIP}
 	go1 := func(every time.Duration, tick func()) {
 		wg.Add(1)
+		first.Add(1)
 		go func() {
 			defer wg.Done()
+			tick()
+			first.Done()
 			for ctx.Err() == nil {
-				tick()
 				sleep(ctx, every)
+				if ctx.Err() == nil {
+					tick()
+				}
 			}
 		}()
 	}
@@ -242,6 +267,8 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) {
 			a.post(ctx, "net", ev)
 		}
 	})
+	go func() { first.Wait(); close(primed) }()
+	return primed
 }
 
 // upload sends one dropped file's bytes; the host hashes them itself.

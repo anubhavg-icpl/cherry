@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -240,4 +241,55 @@ func FileRoots(home string) []FileRoot {
 		{Dir: "/usr/local/lib", Depth: 1},
 		{Dir: "/opt", Depth: 2},
 	}
+}
+
+func init() { openBrowser = openBrowserLinux }
+
+// openBrowserLinux runs `xdg-open url` as the owner of home, inside their
+// desktop session (desktopEnv). It returns once the opener has started.
+func openBrowserLinux(url, home string) error {
+	fi, err := os.Stat(home)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid == 0 {
+		return fmt.Errorf("%s is not a user's home", home)
+	}
+	u, err := user.LookupId(strconv.Itoa(int(st.Uid)))
+	if err != nil {
+		return err
+	}
+	runtimeDir := fmt.Sprintf("/run/user/%d", st.Uid)
+	ents, err := os.ReadDir(runtimeDir)
+	if err != nil {
+		return fmt.Errorf("no desktop session for %s (log in on the VM screen first): %v", u.Username, err)
+	}
+	names := make([]string, len(ents))
+	for i, e := range ents {
+		names[i] = e.Name()
+	}
+	opener, err := exec.LookPath("xdg-open")
+	if err != nil {
+		return errors.New("xdg-open not found (install xdg-utils)")
+	}
+	cmd := exec.Command(opener, url)
+	cmd.Dir = home
+	cmd.Env = desktopEnv(int(st.Uid), u.Username, home, runtimeDir, names, func(p string) bool { _, err := os.Stat(p); return err == nil })
+	// The user's supplementary groups too (video, audio, ...): an empty list
+	// would be applied otherwise.
+	var groups []uint32
+	if gids, err := u.GroupIds(); err == nil {
+		for _, g := range gids {
+			if n, err := strconv.ParseUint(g, 10, 32); err == nil {
+				groups = append(groups, uint32(n))
+			}
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid, Groups: groups}}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait() // reap; the browser may outlive the opener
+	return nil
 }

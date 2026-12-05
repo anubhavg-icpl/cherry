@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +54,7 @@ type fakeHost struct {
 	mu        sync.Mutex
 	posts     map[string][][]byte
 	drops     map[string][]byte // X-Cherry-Path (unescaped) -> body
+	url       string            // non-empty: a URL run (#19)
 	zip       []byte
 }
 
@@ -68,6 +71,16 @@ func newHost(t *testing.T, zipBytes []byte) *fakeHost {
 		h.posts[r.PathValue("typ")] = append(h.posts[r.PathValue("typ")], b.Bytes())
 		h.mu.Unlock()
 		w.Write([]byte("Data received"))
+	})
+	mux.HandleFunc("GET /url", func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		u := h.url
+		h.mu.Unlock()
+		if u == "" {
+			http.NotFound(w, nil)
+			return
+		}
+		w.Write([]byte(u))
 	})
 	mux.HandleFunc("POST /api/drop", func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
@@ -303,5 +316,89 @@ func TestDroppedFileIsReportedAndUploaded(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.drops) != 1 {
 		t.Fatalf("uploaded more than the dropped file: %d", len(h.drops))
+	}
+}
+
+// #19: on a URL run the agent downloads no zip, leaves a shortcut in Dest
+// and opens the URL as the analyst's user, but only after the process
+// baseline, so the browser shows up as a new process. A URL that fails the
+// agent's own check (it becomes a command-line argument) is never opened.
+func TestURLRunOpensTheBrowserAfterTheBaseline(t *testing.T) {
+	for _, tc := range []struct{ url, opened string }{
+		{"https://phish.example/login?a=1", "https://phish.example/login?a=1"},
+		{`https://x/" & calc & "`, ""},
+	} {
+		h := newHost(t, makeZip(t, map[string]string{"stale.exe": "x"}))
+		h.url = tc.url
+		src := &fakeSrc{}
+		var mu sync.Mutex
+		var order []string
+		openURL := func(u, home string) error {
+			mu.Lock()
+			order = append(order, "open "+u+" "+filepath.Base(home))
+			mu.Unlock()
+			return nil
+		}
+		home := filepath.Join(t.TempDir(), "analyst")
+		dest := filepath.Join(home, "Desktop", "temp")
+		probe := &probeSrc{fakeSrc: src, onCall: func() { mu.Lock(); order = append(order, "procs"); mu.Unlock() }}
+		a, _ := New(Config{BaseURL: h.srv.URL, Dest: dest, Sources: Sources{Procs: probe, Net: src, Reg: src}, OpenURL: openURL,
+			PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond, TreeEvery: time.Hour, SniffEvery: time.Hour, Logf: t.Logf})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { a.Run(ctx); close(done) }()
+		h.session.Store("s1")
+		waitFor(t, "the run to start", func() bool { mu.Lock(); defer mu.Unlock(); return len(order) >= 2 })
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		<-done
+		var opened []string
+		for i, o := range order {
+			if strings.HasPrefix(o, "open ") {
+				opened = append(opened, o)
+				if !slices.Contains(order[:i], "procs") {
+					t.Errorf("%s: browser opened before the process baseline: %v", tc.url, order)
+				}
+			}
+		}
+		if tc.opened == "" {
+			if len(opened) != 0 {
+				t.Errorf("hostile URL opened: %v", opened)
+			}
+			continue
+		}
+		if len(opened) != 1 || opened[0] != "open "+tc.opened+" analyst" {
+			t.Errorf("opened %v", opened)
+		}
+		if h.downloads.Load() != 0 {
+			t.Errorf("a URL run downloaded the stale zip")
+		}
+		name, want := shortcut(runtime.GOOS, tc.opened)
+		if b, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(b) != want {
+			t.Errorf("shortcut: %q %v", b, err)
+		}
+	}
+}
+
+// probeSrc reports every process-table read (the baseline is the first).
+type probeSrc struct {
+	*fakeSrc
+	onCall func()
+}
+
+// Processes takes a while, like a real table walk, and reports when it is
+// done: the baseline exists only then.
+func (p *probeSrc) Processes() ([]Proc, error) {
+	time.Sleep(40 * time.Millisecond)
+	defer p.onCall()
+	return p.fakeSrc.Processes()
+}
+
+func TestShortcutsReopenTheURL(t *testing.T) {
+	if n, c := shortcut("windows", "https://x/a?b=1"); n != "Submitted URL.url" || c != "[InternetShortcut]\r\nURL=https://x/a?b=1\r\n" {
+		t.Fatalf("windows: %q %q", n, c)
+	}
+	if n, c := shortcut("linux", "https://x/"); n != "submitted-url.desktop" || !strings.Contains(c, "Type=Link\n") || !strings.Contains(c, "URL=https://x/\n") {
+		t.Fatalf("linux: %q %q", n, c)
 	}
 }

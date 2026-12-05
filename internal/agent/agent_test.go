@@ -402,3 +402,23 @@ func TestShortcutsReopenTheURL(t *testing.T) {
 		t.Fatalf("linux: %q %q", n, c)
 	}
 }
+
+// Stop then Run inside one poll interval: the host never answers "no", only
+// a new id. The agent must start the new run (fetch its sample), not keep
+// the old one going. Found by the real-VM e2e (internal/e2e/vm_test.go).
+func TestBackToBackRunsStartANewSession(t *testing.T) {
+	h := newHost(t, makeZip(t, map[string]string{"a.exe": "x"}))
+	src := &fakeSrc{}
+	a, _ := New(Config{BaseURL: h.srv.URL, Dest: t.TempDir(), Sources: Sources{Procs: src, Net: src, Reg: src},
+		PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond, TreeEvery: time.Hour, SniffEvery: time.Hour, Logf: t.Logf})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	h.session.Store("s1")
+	waitFor(t, "the first run's sample", func() bool { return h.downloads.Load() == 1 })
+	h.session.Store("s2")
+	waitFor(t, "the second run's sample", func() bool { return h.downloads.Load() == 2 })
+	cancel()
+	<-done
+}

@@ -81,8 +81,10 @@ func New(cfg Config) (*Agent, error) {
 // Run polls for sessions until ctx ends.
 func (a *Agent) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		if a.sessionActive(ctx) {
-			a.runSession(ctx)
+		if id := a.currentSession(ctx); id != "" {
+			if next := a.runSession(ctx, id); next != "" {
+				continue // the host already moved on to the next run
+			}
 		}
 		sleep(ctx, a.cfg.PollIdle)
 	}
@@ -97,23 +99,31 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// sessionActive: true iff the host answers 200 with an id other than "no".
-func (a *Agent) sessionActive(ctx context.Context) bool {
+// currentSession is the host's session id, or "" when none runs (the host
+// answers "no") or it cannot be asked.
+func (a *Agent) currentSession(ctx context.Context) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.BaseURL+"/currentsession", nil)
 	if err != nil {
-		return false
+		return ""
 	}
 	resp, err := a.hc.Do(req)
 	if err != nil {
-		return false
+		return ""
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 	id := strings.TrimSpace(string(body))
-	return resp.StatusCode == http.StatusOK && id != "" && id != "no"
+	if resp.StatusCode != http.StatusOK || id == "no" {
+		return ""
+	}
+	return id
 }
 
-func (a *Agent) runSession(ctx context.Context) {
+// runSession runs session id until the host ends it, and returns the id of
+// the session that replaced it, if any. A Stop followed by a Run inside one
+// poll interval never shows "no": comparing ids is what makes the agent
+// fetch the new run's sample or URL and take fresh baselines.
+func (a *Agent) runSession(ctx context.Context, id string) string {
 	runURL, isURL := a.fetchRunURL(ctx)
 	if !isURL {
 		if err := a.fetchSample(ctx); err != nil {
@@ -132,14 +142,20 @@ func (a *Agent) runSession(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
+	var next string
 	for {
 		sleep(ctx, a.cfg.PollActive)
-		if ctx.Err() != nil || !a.sessionActive(ctx) {
+		if ctx.Err() != nil {
+			break
+		}
+		if cur := a.currentSession(ctx); cur != id {
+			next = cur
 			break
 		}
 	}
 	stop()
 	wg.Wait()
+	return next
 }
 
 // fetchSample downloads /download next to Dest, unzips into Dest and removes the zip.

@@ -72,3 +72,39 @@ func TestDeleteRemovesScreenshotsAndRefusesTheRunningSession(t *testing.T) {
 		t.Fatalf("second delete: %d", c)
 	}
 }
+
+// #18: a dropped file downloads as an inert attachment under a host-chosen
+// name; anything but a 64-hex hash is refused; deleting the session deletes
+// the drops.
+func TestDroppedFileDownloadsAsInertAttachment(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	rec := e.do(upload(t, "win11", "s.zip", []byte("z")))
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	sum := strings.Repeat("0f", 32)
+	os.MkdirAll(e.cfg.DropsDir(run.Session), 0o755)
+	os.WriteFile(filepath.Join(e.cfg.DropsDir(run.Session), sum), []byte("<html><script>alert(1)</script>"), 0o644)
+	base := "/api/sessions/" + run.Session + "/drops/"
+	res := e.do(httptest.NewRequest("GET", base+sum, nil))
+	h := res.Header()
+	if res.Code != 200 || res.Body.String() != "<html><script>alert(1)</script>" ||
+		h.Get("Content-Type") != "application/octet-stream" || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Content-Disposition") != `attachment; filename="`+sum+`.bin"` || !strings.HasPrefix(h.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("download: %d %v", res.Code, h)
+	}
+	for _, bad := range []string{strings.Repeat("0F", 32), "..%2f..%2fcurrent.zip", sum[:63]} {
+		if c := e.do(httptest.NewRequest("GET", base+bad, nil)).Code; c != 400 {
+			t.Errorf("%s: %d", bad, c)
+		}
+	}
+	if c := e.do(httptest.NewRequest("GET", base+strings.Repeat("1f", 32), nil)).Code; c != 404 {
+		t.Fatalf("unknown hash: %d", c)
+	}
+	e.post("/api/stop", `{"os":"win11"}`)
+	if c := e.do(httptest.NewRequest("DELETE", "/api/sessions/"+run.Session, nil)).Code; c != 200 {
+		t.Fatalf("delete: %d", c)
+	}
+	if _, err := os.Stat(e.cfg.DropsDir(run.Session)); !os.IsNotExist(err) {
+		t.Fatalf("drops left after delete: %v", err)
+	}
+}

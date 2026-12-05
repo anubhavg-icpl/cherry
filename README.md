@@ -12,6 +12,7 @@ Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One
 | Persistence | guest agent | Windows: Run/RunOnce, services, Winlogon and other autostart registry values. Linux: cron, systemd units, shell profiles, XDG autostart, `ld.so.preload`, SSH keys, sudoers |
 | Network | guest agent + GeoIP | outbound TCP connections with country, minus Microsoft and local noise |
 | HTTP(S) | host MITM proxy | method, URL, headers and body of every request, TLS decrypted |
+| Files | guest agent | files created, changed or deleted in the usual drop folders, with SHA-256; dropped files downloadable |
 | DNS | host DNS recorder | every lookup (to any resolver) with its answers, over UDP and TCP |
 | Screen | libvirt | a screenshot every 3 seconds, scrubbable in replay |
 

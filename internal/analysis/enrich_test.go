@@ -286,3 +286,39 @@ func TestDNSLookupBecomesACardWithAllAnswers(t *testing.T) {
 		t.Fatalf("hostile answers: %+v", v.DNS[0])
 	}
 }
+
+// #18: file events become File cards; the download is offered only for
+// content the host actually stored (a "drop" with the same hash), and only
+// once that drop is inside the replay window.
+func TestFileCardsOfferDownloadOnlyForStoredContent(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	evs := []session.Event{
+		ev(1000, "file", `[{"Action":"created","Path":"C:\\Users\\a\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\upd.lnk","Size":10,"SHA256":"`+h+`"},
+			{"Action":"deleted","Path":"C:\\Users\\a\\Desktop\\temp\\sample.exe","Size":5},
+			{"Action":"modified","Path":"/tmp/big.bin","Size":99999999,"Note":"larger than 64 MiB: not hashed"}]`),
+		ev(3000, "drop", `{"SHA256":"`+h+`","Size":10,"Path":"C:\\upd.lnk"}`),
+	}
+	v := enricher(t).Build(evs, 0)
+	if len(v.File) != 3 {
+		t.Fatalf("file cards: %+v", v.File)
+	}
+	byTitle := map[string]Card{}
+	for _, c := range v.File {
+		byTitle[c.Title] = c
+	}
+	created := byTitle["File created"]
+	if created.Download != h || created.Fields[2].Value != h || ids(created.Tags) != "T1547.001" {
+		t.Fatalf("created: %+v", created)
+	}
+	if byTitle["File deleted"].Download != "" || len(byTitle["File deleted"].Tags) != 0 {
+		t.Fatalf("deleted: %+v", byTitle["File deleted"])
+	}
+	if f := byTitle["File modified"].Fields[2].Value; !strings.HasPrefix(f, "none (larger than 64 MiB") {
+		t.Fatalf("unhashed: %q", f)
+	}
+	for _, c := range enricher(t).Build(evs, 2000).File {
+		if c.Download != "" {
+			t.Fatalf("download offered before the drop was stored: %+v", c)
+		}
+	}
+}

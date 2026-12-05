@@ -165,7 +165,7 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	uiSrv := httptest.NewServer(ui)
 	defer uiSrv.Close()
 	guestSrv := httptest.NewServer((&guestapi.Server{Store: store, AgentExe: cfg.AgentExe(),
-		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand}).Handler())
+		SampleZip: cfg.CurrentZip(), CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir}).Handler())
 	defer guestSrv.Close()
 	proxy := capture.NewProxy(ca, func(typ string, data []byte) error {
 		if _, active := store.Current(); !active {
@@ -183,10 +183,12 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	// ---- the guest: the real agent session loop with fast intervals ----
 	win := &winFake{procs: []agent.Proc{{PID: 4, Name: "System"}, {PID: 100, PPID: 4, Name: "explorer.exe", Path: `C:\Windows\explorer.exe`}}}
 	desktop := t.TempDir()
+	appdata := t.TempDir() // the agent's watched folder (#18)
 	ag, err := agent.New(agent.Config{BaseURL: guestSrv.URL, Dest: desktop,
 		Sources: agent.Sources{Procs: win, Net: win, Reg: win}, Logf: t.Logf,
+		Files:    []agent.FileRoot{{Dir: appdata, Depth: 3}},
 		PollIdle: 100 * time.Millisecond, PollActive: 200 * time.Millisecond,
-		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond})
+		TreeEvery: 150 * time.Millisecond, SniffEvery: 100 * time.Millisecond, FileEvery: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +306,12 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	})
 	waitFor(t, 10*time.Second, "agent's baseline process tree", func() bool { return hasType(store, id, "proctree") })
 
-	// Step 3: the "sample" acts: new process, persistence, C2 connection, HTTP beacon.
+	// Step 3: the "sample" acts: new process, persistence, dropped file, C2 connection, HTTP beacon.
 	win.infect()
+	time.Sleep(300 * time.Millisecond) // past the file baseline scan
+	if err := os.WriteFile(filepath.Join(appdata, "payload.dll"), []byte("MZ dropped payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	upstreamLn, err := net.Listen("tcp", "127.0.0.2:0") // not on the exclusion list, unlike 127.0.0.1
 	if err != nil {
 		t.Skipf("cannot bind 127.0.0.2: %v", err)
@@ -327,7 +333,7 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	// Step 4: guest → API → UI: live polling renders every kind of card.
 	if err := chromedp.Do(bctx,
 		tab("activity"),
-		waitJS(`["net","proc","reg","http"].every(k => document.querySelectorAll("#row-"+k+" .card").length >= 1)`),
+		waitJS(`["net","proc","reg","file","http"].every(k => document.querySelectorAll("#row-"+k+" .card").length >= 1)`),
 		shot("2-analysis-live"),
 	); err != nil {
 		t.Fatalf("live analysis cards never appeared: %v", err)
@@ -337,6 +343,25 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("analysis tab is missing %q:\n%s", want, page)
 		}
+	}
+
+	// Step 4a (#18): the dropped file's card offers its bytes, which download
+	// byte-exact from the link the page built.
+	if err := chromedp.Do(bctx, waitJS(`document.querySelector("#row-file .card a.dl") !== null`)); err != nil {
+		t.Fatalf("no download on the dropped file's card: %v (%s)", err, text("row-file"))
+	}
+	dlHref, err := chromedp.Run(bctx, chromedp.Evaluate[string](`document.querySelector("#row-file .card a.dl").getAttribute("href")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dres, err := http.Get(uiSrv.URL + dlHref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, _ := io.ReadAll(dres.Body)
+	dres.Body.Close()
+	if string(dropped) != "MZ dropped payload" || dres.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("download %s: %q %v", dlHref, dropped, dres.Header)
 	}
 
 	// Step 4b (#20): the Run key card carries its ATT&CK chip and the

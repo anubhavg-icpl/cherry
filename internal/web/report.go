@@ -87,7 +87,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := htmlReport{Report: rep, Lanes: []lane{
-		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS},
+		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Files", rep.File}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS},
 	}}
 	if len(rep.Sample) > 0 {
 		var info sample.Info

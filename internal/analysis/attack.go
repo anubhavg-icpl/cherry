@@ -193,6 +193,24 @@ func tagsFor(kind string, o obj) []Tag {
 		if u := strings.ToLower(o.get("Url")); toolExt.MatchString(u) {
 			out = append(out, tIngress.tag("download: "+trunc(o.get("Url"), 80)))
 		}
+	case "file":
+		if a := o.get("Action"); a != "created" && a != "modified" {
+			break
+		}
+		p := strings.ToLower(strings.ReplaceAll(o.get("Path"), "\\", "/"))
+		switch {
+		case strings.Contains(p, "/start menu/programs/startup/"):
+			out = append(out, tRunKey.tag("file written: "+o.get("Path")))
+		case strings.Contains(p, "/windows/tasks/") || strings.Contains(p, "/windows/system32/tasks/"):
+			out = append(out, tSchTask.tag("file written: "+o.get("Path")))
+		case strings.HasPrefix(p, "/"):
+			for _, f := range autostartFiles {
+				if strings.Contains(p, f.prefix) {
+					out = append(out, f.t.tag("file written: "+o.get("Path")))
+					break
+				}
+			}
+		}
 	case "dns":
 		name := o.get("Name")
 		long := false

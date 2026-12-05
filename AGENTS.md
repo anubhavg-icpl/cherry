@@ -26,7 +26,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/config` | every path, port and env var (`MODEL`, `OLLAMA_URL`, `CHERRY_UI_ADDR`, `CHERRY_NO_BROWSER`) |
 | `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files |
 | `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
-| `internal/agent` | guest logic; OS code only in `*_windows.go` behind `sources.go` interfaces |
+| `internal/agent` | guest logic; OS code only in `*_windows.go` / `*_linux.go` behind `sources.go` interfaces; file scanner `files.go` (portable) |
 | `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
 | `internal/netguard` | listener filter: VM networks only on :8000 / :8080 / tcp :8053 |
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/`; `:8053` DNS recorder (`dns.go`) |

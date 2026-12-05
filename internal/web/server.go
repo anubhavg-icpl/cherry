@@ -114,6 +114,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("GET /api/sessions/{id}/view", s.handleView)
 	s.mux.HandleFunc("GET /api/sessions/{id}/screenshot", s.handleScreenshot)
 	s.mux.HandleFunc("GET /api/sessions/{id}/report", s.handleReport)
+	s.mux.HandleFunc("GET /api/sessions/{id}/drops/{sha256}", s.handleDrop)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.handleSetMeta)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("POST /api/ai", s.handleAI)

@@ -2,7 +2,8 @@
 //
 // The rules for names and tags live in session.CleanMeta; this file only maps
 // store errors to HTTP. Deleting also removes the session's screenshots,
-// which live outside the store (config.ScreenshotsDir).
+// and dropped files, which live outside the store (config.ScreenshotsDir,
+// config.DropsDir).
 package web
 
 import (
@@ -53,8 +54,10 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if err := os.RemoveAll(s.d.Cfg.ScreenshotsDir(id)); err != nil {
-		s.d.Logf("web: delete screenshots of %s: %v", id, err)
+	for _, dir := range []string{s.d.Cfg.ScreenshotsDir(id), s.d.Cfg.DropsDir(id)} {
+		if err := os.RemoveAll(dir); err != nil {
+			s.d.Logf("web: delete %s: %v", dir, err)
+		}
 	}
 	writeJSON(w, 200, map[string]string{"deleted": id})
 }

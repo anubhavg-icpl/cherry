@@ -218,6 +218,17 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	baseline := baselinePIDs(events)
 	var tree []obj // latest proctree snapshot at or before `until`
 
+	// Stored drops (guestapi "drop" events) arrive after their file event:
+	// collect them first so the file card can offer the download.
+	stored := map[string]bool{}
+	for _, ev := range events {
+		if ev.Type == "drop" && (until == 0 || ev.TS <= until) {
+			for _, o := range objects(ev.Data) {
+				stored[o.get("SHA256")] = true
+			}
+		}
+	}
+
 	for _, ev := range events {
 		if until > 0 && ev.TS > until {
 			continue
@@ -252,6 +263,12 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 				if !fqdnExcluded(o.get("Name")) {
 					v.DNS = append(v.DNS, tagged(dnsCard(o, at)))
 				}
+			case "file":
+				c := tagged(fileCard(o, at))
+				if h := o.get("SHA256"); h != "" && stored[h] {
+					c.Download = h
+				}
+				v.File = append(v.File, c)
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
 					v.HTTP = append(v.HTTP, tagged(httpCard(o, at)))
@@ -260,8 +277,9 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		}
 	}
 	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
+	v.File = reverse(v.File)
 	flatten(tree, 0, baseline, &v.Tree)
-	v.Verdict = verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS)
+	v.Verdict = verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File)
 	return v
 }
 
@@ -414,6 +432,36 @@ func (e *Enricher) netCard(o obj, at int64) (Card, bool) {
 		},
 		Summary: summary(o),
 	}, true
+}
+
+// fileCard: one file change reported by the agent (agent.FileEvent).
+func fileCard(o obj, at int64) Card {
+	title := map[string]string{"created": "File created", "modified": "File modified", "deleted": "File deleted",
+		"truncated": "File watch limit reached"}[o.get("Action")]
+	if title == "" {
+		title = "File activity"
+	}
+	hash := o.or("SHA256", "none")
+	if n := o.get("Note"); n != "" && o.get("SHA256") == "" {
+		hash = "none (" + n + ")"
+	}
+	return Card{
+		Kind: "file", At: at, Title: title,
+		Fields: []KV{
+			{Key: "Path", Value: trunc(o.or("Path", o.or("Note", "Unknown")), cardValueMax)},
+			{Key: "Size", Value: o.or("Size", "?") + " bytes"},
+			{Key: "SHA-256", Value: trunc(hash, cardValueMax)},
+		},
+		Detail: []KV{
+			{Key: "Action", Value: o.or("Action", "N/A")},
+			{Key: "Path", Value: o.or("Path", "N/A")},
+			{Key: "Size", Value: o.or("Size", "N/A")},
+			{Key: "SHA-256", Value: o.or("SHA256", "N/A")},
+			{Key: "Modified", Value: o.or("ModTime", "N/A")},
+			{Key: "Note", Value: o.or("Note", "N/A")},
+		},
+		Summary: summary(o),
+	}
 }
 
 // dnsCard: one lookup recorded by capture.DNSProxy (fields: DNSEvent).

@@ -18,6 +18,10 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Files lane: the agent reports files created, changed or deleted in the
+  usual drop folders with their SHA-256, and uploads new files up to 32 MiB;
+  the analyst can download them (as `<sha256>.bin`). Per-session quotas
+  bound what a guest can store on the host (#18).
 - The firewall survives reboots: `cherry firewall -install-unit` installs a
   systemd unit that applies it at boot. Cherry refuses to run a sample while
   the rules are missing or from an older version, and the Run tab says how

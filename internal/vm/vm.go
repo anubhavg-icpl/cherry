@@ -96,6 +96,21 @@ func (m *Manager) HostIP(osName string) string {
 	return m.net.IP[osName]
 }
 
+// GuestNets returns, for every configured VM network, the host's address on
+// it with the network's /24 (unmasked: 192.168.222.1/24). netguard uses it to
+// accept only guest -> host connections on the guest API and proxy ports.
+func (m *Manager) GuestNets() []netip.Prefix {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []netip.Prefix
+	for _, ip := range m.net.IP {
+		if a, err := netip.ParseAddr(ip); err == nil && a.Is4() {
+			out = append(out, netip.PrefixFrom(a, 24)) // dhcpRange: always a /24
+		}
+	}
+	return out
+}
+
 // ensureNetwork makes sure the libvirt network exists. When it is missing it
 // is (re)created from the saved IP+MAC; ip is used (and saved) only if given,
 // which lets Setup change the address of a network that is not currently up.

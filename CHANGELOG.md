@@ -17,6 +17,8 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- The guest API and MITM proxy accept only connections from the VM networks;
+  LAN hosts can no longer post events or use the proxy (#11).
 - Replay at second N now includes every event labelled "+N s".
 - The first VM screenshot is taken when a run starts, not 3 seconds later.
 - Guest DHCP and DNS are allowed through the firewall.

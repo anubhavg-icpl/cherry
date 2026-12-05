@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,5 +261,22 @@ func TestInstallCommandUsesHostIP(t *testing.T) {
 	c := InstallCommand("10.0.0.1")
 	if !strings.Contains(c, "http://10.0.0.1:8000/agent.exe") || !strings.Contains(c, "install -host 10.0.0.1") || strings.Contains(c, "localhost") {
 		t.Error(c)
+	}
+}
+
+// netguard compares the connection's local address with Prefix.Addr(), so the
+// prefix must carry the host address unmasked; a masked 192.168.222.0/24 would
+// refuse every guest.
+func TestGuestNetsCarryTheHostAddressUnmasked(t *testing.T) {
+	cfg := config.Config{Root: t.TempDir()}
+	os.MkdirAll(filepath.Dir(cfg.NetConfig()), 0o755)
+	os.WriteFile(cfg.NetConfig(), []byte(`[{"win10":"192.168.222.1","win11":"not-an-ip"},{}]`), 0o644)
+	m, err := newManager(cfg, newFake())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m.GuestNets()
+	if len(got) != 1 || got[0] != netip.MustParsePrefix("192.168.222.1/24") {
+		t.Fatalf("GuestNets = %v, want [192.168.222.1/24]", got)
 	}
 }

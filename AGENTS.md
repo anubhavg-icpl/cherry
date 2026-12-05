@@ -27,6 +27,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files |
 | `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
 | `internal/agent` | guest logic; OS code only in `*_windows.go` behind `sources.go` interfaces |
+| `internal/netguard` | listener filter: VM networks only on :8000 / :8080 |
 | `internal/capture` | `:8080` transparent MITM proxy + root CA in `config/ca/` |
 | `internal/firewall` | nftables table `inet cherry` (pure `Ruleset` + thin netlink apply) |
 | `internal/vm` | libvirt (go-libvirt RPC), domain/network XML, snapshots, screenshots |
@@ -44,6 +45,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 - **Windows-only code does not compile on Linux.** `go vet ./...` on Linux
   skips `*_windows.go`; run the GOOS=windows vet in `just check` after touching
   the agent.
+- **Guest API and proxy accept only guest -> host traffic** (`internal/netguard`):
+  they listen on all addresses but close any connection that is not from a VM
+  network to the host's address on it (`vm.Manager.GuestNets`). Tests that
+  dial these ports must use a guarded listener or the handlers directly.
 - **Bridge `cherry0`, ports 8000/8080** are keyed in `internal/config`,
   `internal/firewall` and the VM network XML. The firewall must be applied
   after every boot or guest HTTP is not captured.

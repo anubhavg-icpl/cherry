@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,6 +35,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/anubhavg-icpl/cherry/internal/firewall"
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
+	"github.com/anubhavg-icpl/cherry/internal/netguard"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 	"github.com/anubhavg-icpl/cherry/internal/vm"
 	"github.com/anubhavg-icpl/cherry/internal/web"
@@ -107,21 +109,30 @@ func run(root string) error {
 	})
 	defer ui.Close()
 
-	guestSrv := &http.Server{Addr: ":" + strconv.Itoa(config.GuestPort), Handler: guest.Handler(),
-		ReadHeaderTimeout: 10 * time.Second}
-	uiSrv := &http.Server{Addr: cfg.UIAddr, Handler: ui, ReadHeaderTimeout: 10 * time.Second}
-	proxyLn, err := net.Listen("tcp", ":"+strconv.Itoa(config.ProxyPort))
+	// The guest API and the proxy accept only guest -> host connections on a
+	// VM network (netguard); everything else, e.g. from the LAN, is closed.
+	guestLn, err := guardedListen(config.GuestPort, machines.GuestNets)
+	if err != nil {
+		return fmt.Errorf("guest api listen: %w", err)
+	}
+	proxyLn, err := guardedListen(config.ProxyPort, machines.GuestNets)
 	if err != nil {
 		return fmt.Errorf("proxy listen: %w", err)
 	}
+	guestSrv := &http.Server{Handler: guest.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	uiSrv := &http.Server{Addr: cfg.UIAddr, Handler: ui, ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 3)
-	go func() { errc <- serve("guest api", guestSrv) }()
+	go func() {
+		if err := guestSrv.Serve(guestLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("guest api: %w", err)
+		}
+	}()
 	go func() { errc <- serve("ui", uiSrv) }()
 	go func() { errc <- proxy.Serve(ctx, proxyLn) }()
 
 	url := "http://" + cfg.UIAddr
-	log.Printf("Cherry UI on %s, guest API on :%d, MITM proxy on :%d", url, config.GuestPort, config.ProxyPort)
+	log.Printf("Cherry UI on %s, guest API on :%d and MITM proxy on :%d (VM networks only)", url, config.GuestPort, config.ProxyPort)
 	if cfg.OpenUI {
 		_ = browser.OpenURL(url)
 	}
@@ -137,6 +148,14 @@ func run(root string) error {
 	_ = uiSrv.Shutdown(shutCtx)
 	_ = guestSrv.Shutdown(shutCtx)
 	return err
+}
+
+func guardedListen(port int, nets func() []netip.Prefix) (net.Listener, error) {
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	if err != nil {
+		return nil, err
+	}
+	return &netguard.Listener{Listener: ln, Nets: nets, Logf: log.Printf}, nil
 }
 
 func serve(name string, s *http.Server) error {

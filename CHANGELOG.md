@@ -48,6 +48,11 @@ All notable changes to Cherry. The format follows
   over 7.2) tag T1027.002 Software Packing, suspicious alone, never
   malicious alone.
 
+### Fixed
+- A pre-existing file the sample modified (a user's `.bashrc`) is no longer
+  listed as a dropped-file IOC in the IOCs tab, the report and the STIX and
+  MISP exports; a file the sample created and then rewrote still is (#41).
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

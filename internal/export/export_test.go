@@ -200,3 +200,22 @@ func TestMISPEventCarriesIndicatorsAndATTACKGalaxy(t *testing.T) {
 		t.Fatalf("tags: %s", tags)
 	}
 }
+
+// #41: a file that existed before the run and was modified (a user's
+// .bashrc) is evidence, but its hash identifies nothing beyond that machine;
+// a file the sample created and then rewrote is still its drop.
+func TestModifiedPreexistingFileIsNotADroppedIOC(t *testing.T) {
+	h5, h6, h7 := strings.Repeat("5", 64), strings.Repeat("6", 64), strings.Repeat("7", 64)
+	v := analysis.View{File: []analysis.Card{ // newest first, as the view orders them
+		{Title: "File modified", Detail: []analysis.KV{kv("Path", "/home/u/.bashrc")}, Download: h5},
+		{Title: "File modified", Detail: []analysis.KV{kv("Path", "/tmp/stage2")}, Download: h7},
+		{Title: "File created", Detail: []analysis.KV{kv("Path", "/tmp/stage2")}, Download: h6},
+	}}
+	got := map[string]bool{}
+	for _, f := range Collect(v).Files {
+		got[f.SHA256] = true
+	}
+	if got[h5] || !got[h6] || !got[h7] {
+		t.Fatalf("dropped files %v: want the created file's two versions and not the modified .bashrc", got)
+	}
+}

@@ -83,7 +83,21 @@ func Collect(v analysis.View) IOCs {
 			}
 		}
 	}
+	// Paths the session created (#41): a "File modified" card only counts as
+	// a drop when the sample created that path too; a modified pre-existing
+	// file (the user's .bashrc) is evidence, but its hash identifies nothing
+	// beyond that machine and would pollute blocklists. Card titles are the
+	// analysis fileCard ones (internal/analysis/enrich.go).
+	created := map[string]bool{}
 	for _, c := range v.File {
+		if c.Title == "File created" {
+			created[detail(c, "Path")] = true
+		}
+	}
+	for _, c := range v.File {
+		if c.Title == "File modified" && !created[detail(c, "Path")] {
+			continue
+		}
 		// Only content the guest uploaded (Download set): a hash of a file
 		// that was deleted or too big is evidence, but not shareable content.
 		if c.Download == "" || !sha256Hex.MatchString(c.Download) {

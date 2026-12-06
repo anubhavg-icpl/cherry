@@ -89,6 +89,10 @@ var (
 	// at a suspicious-only weight (weights are per ATT&CK ID: verdictOf).
 	tDeadDrop    = technique{"T1102.001", "Dead Drop Resolver", 5}
 	tDeadDropGet = technique{"T1102", "Web Service", 3}
+	// Packer hints from the host's static look at the submitted file
+	// (static.go). 2: suspicious alone, never malicious alone, since
+	// installers and legitimate tools ship packed too.
+	tPacking = technique{"T1027.002", "Software Packing", 2}
 )
 
 const (
@@ -409,7 +413,7 @@ var weights = func() map[string]int {
 	for _, t := range []technique{tRunKey, tWinlogon, tWinService, tAppInit, tCron, tSchTask, tSystemd, tRCScripts,
 		tShellCfg, tXDG, tPreload, tSSHKeys, tSudo, tUdev, tPkgHook, tPowerShell, tCmd, tUnixShell, tVBS, tObfusc,
 		tDecode, tMshta, tRegsvr32, tRundll32, tInhibit, tClearLogs, tClearHist, tFirewall, tNewUser, tSysInfo,
-		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2, tDeadDrop, tDeadDropGet} {
+		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2, tDeadDrop, tDeadDropGet, tPacking} {
 		m[t.id] = t.weight
 	}
 	return m

@@ -16,6 +16,18 @@ All notable changes to Cherry. The format follows
   (private addresses and local names stay out of all of them).
 - The HTML report has an "Indicators of compromise" section with the same
   values, defanged: reports get mailed, and a live URL there is a link.
+- Static information for a submitted PE or ELF, read on the host without
+  running it (Go stdlib only; no new dependency): format, machine,
+  subsystem, compile time, entry point, sections with virtual/raw size,
+  entropy and exec/write flags, whole-file entropy, overlay, imports by DLL
+  with an imphash that matches pefile's (Winsock ordinals included; none
+  rather than a wrong one for oleaut32 ordinals), export count, Authenticode
+  presence (not validated), .NET; for ELF the interpreter, static/dynamic,
+  stripped and DT_NEEDED. Shown as "Static" rows in the submitted file's
+  Details and in the HTML report. Packer hints (UPX/ASPack/MPRESS-style
+  section names, the "UPX!" header, an executable section with entropy
+  over 7.2) tag T1027.002 Software Packing, suspicious alone, never
+  malicious alone.
 
 ## [0.1.0] - 2026-12-06
 

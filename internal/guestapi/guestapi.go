@@ -225,13 +225,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 // writes itself (hostOnly): the guest runs malware, which could otherwise
 // post a fake "yara" match or "samplefile" and steer the verdict.
 // hostOnly are the event types the host records itself: guest binding
-// (session/guest.go), sample info (web/run.go), sample files
-// (web/samplefiles.go), YARA/capa/IDS results (cmd/cherry), proxy and DNS
-// records (internal/capture) and drops (drop.go). analysis trusts them as
+// (session/guest.go), sample info (web/run.go), sample files and their
+// static information (web/samplefiles.go), YARA/capa/IDS results
+// (cmd/cherry), proxy and DNS records (internal/capture) and drops
+// (drop.go). analysis trusts them as
 // host-written, so a guest post of any of them is refused. Keep this list in
 // step with every Store.Append/AppendTo type outside this handler.
 var hostOnly = map[string]bool{
-	"guest": true, "sample": true, "samplefile": true, "yara": true, "capa": true,
+	"guest": true, "sample": true, "samplefile": true, "static": true, "yara": true, "capa": true,
 	"ids": true, "httpdump": true, "dns": true, "drop": true,
 }
 

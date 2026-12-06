@@ -54,7 +54,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/runurl` | the one URL check for URL runs (host and agent; it becomes a guest command-line arg) |
 | `internal/staticinfo` | PE/ELF static info of each new submitted file (stdlib only, hostile input: recovers, caps counts/strings, bounded work); host-written `static` event from `web/samplefiles.go`, joined by SHA-256 like capa (`analysis/static.go`); packer hints tag T1027.002 (weight 2). `ordinals.go` is pefile's FROZEN imphash table: never edit it; `TestImphashMatchesPefileIncludingWinsockOrdinals` pins pefile's value |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted); `Each` streams the entries, under the same bounds, to `web/samplefiles.go`, which stores them via `guestapi.StoreDrop` (the one writer of drops dirs) |
-| `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`); per-process tree marks scored like the verdict, attributed only by the PID an event names (`proctags.go`, `Card.PID`). Pure, no network |
+| `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`; Linux loader rules in `stager.go` over `cmdchain.go`, a bounded shell-line reader); per-process tree marks scored like the verdict, attributed only by the PID an event names (`proctags.go`, `Card.PID`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |
 | `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root). `qemu_test.go` drives a real QEMU's VNC through the Screen tab (runs when qemu + /dev/kvm exist). `vm_test.go` (opt-in, `CHERRY_VM_E2E=1`) is a real Debian guest end to end; its TestMain doubles as the guestfwd relay |
@@ -111,6 +111,12 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 - **Event data is attacker-controlled** (malware in the guest writes it). The
   UI renders it with `textContent` only; analysis never resolves guest-supplied
   hostnames (DNS leaks and stalls).
+- **ATT&CK weights are per technique ID** (`analysis/attack.go` `weights`): two
+  rules that share an ID share a weight, and every `technique` var must be in
+  that list. The loader beacon is T1071, not T1071.001, only so it can weigh
+  3 while the no-User-Agent rule keeps 2. Every weighted ID must exist in the
+  embedded matrix (`matrix_test.go`). `cmdchain.go` reads guest command lines:
+  keep every loop bounded (`TestStagerReaderStopsAtItsBounds`), no resolver.
 - **Firewall netns tests** run in an `unshare -Urn` child when not root and
   report a child PASS as SKIP; a child failure fails the test.
 - **Session files** are JSONL with millisecond `ts`. Older formats are not read.

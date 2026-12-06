@@ -93,6 +93,18 @@ var (
 	// (static.go). 2: suspicious alone, never malicious alone, since
 	// installers and legitimate tools ship packed too.
 	tPacking = technique{"T1027.002", "Software Packing", 2}
+	// Linux loaders and stagers (stager.go, #43), which a family rule never
+	// names while the payload is missing. Each weight is the one that moves a
+	// loader's verdict, and weights are per ATT&CK ID (weights below), so a
+	// rule that needs another weight than its ID's takes the parent ID:
+	// tBeacon is T1071, not T1071.001, because tWebC2 holds that weight and
+	// four lab runs carry it (their scores would move).
+	//   tPermMod 3: with T1105's 2, a file fetched, made executable and run is malicious
+	//   tMasquerade 3: suspicious alone; with a T1571 connection (2), malicious
+	//   tBeacon 3: the same: a bot's beacon plus its odd-port connection
+	tPermMod    = technique{"T1222.002", "Linux and Mac Permissions", 3}
+	tMasquerade = technique{"T1036.005", "Match Legitimate Resource Name or Location", 3}
+	tBeacon     = technique{"T1071", "Application Layer Protocol", 3}
 )
 
 const (
@@ -169,7 +181,10 @@ var cmdRules = []cmdRule{
 	{regexp.MustCompile(`\b(add|set)-mppreference\b.*\s-(exclusion\w*|disable\w+)\b`), tDisableAV},
 	{regexp.MustCompile(`\bsysteminfo\b|\buname\s+-a\b|\bhostnamectl\b`), tSysInfo},
 	{regexp.MustCompile(`\bwhoami\b`), tOwner},
-	{regexp.MustCompile(`\b(curl|wget)\b.*\|\s*(ba|z|da)?sh\b|\binvoke-webrequest\b|\biwr\b.*http|\bbitsadmin\b.*\/transfer`), tIngress},
+	// A download piped into a shell, also behind sudo, by the shell's path
+	// (`| /bin/sh`) or as a busybox applet. Fetch-then-run through a file is
+	// stager.go's downloadAndRun.
+	{regexp.MustCompile(`\b(curl|wget)\b.*\|\s*(sudo\s+(-\S+\s+)*)?(\S*/|busybox\s+)?(ba|z|da)?sh\b|\binvoke-webrequest\b|\biwr\b.*http|\bbitsadmin\b.*\/transfer`), tIngress},
 }
 
 // regKey maps a Windows key path (lower-cased) to a technique.
@@ -285,6 +300,7 @@ func tagsFor(kind string, o obj) []Tag {
 		if why := hollowShell(o); why != "" {
 			out = append(out, tHollow.tag(why))
 		}
+		out = append(out, procStagerTags(o, out)...)
 	case "reg":
 		path := strings.ToLower(o.get("PSPath"))
 		if strings.HasPrefix(path, "/") {
@@ -327,6 +343,9 @@ func tagsFor(kind string, o obj) []Tag {
 		// had none. A request recorded without headers proves nothing.
 		if hs, ok := parseObj(o.raw("Headers")); ok && len(hs) > 0 && !hasHeader(hs, "User-Agent") {
 			out = append(out, tWebC2.tag("request without a User-Agent: "+trunc(o.get("Method")+" "+o.get("Url"), 80)))
+		}
+		if why := botBeacon(o); why != "" {
+			out = append(out, tBeacon.tag(why))
 		}
 	case "file":
 		if a := o.get("Action"); a != "created" && a != "modified" {
@@ -412,7 +431,8 @@ var weights = func() map[string]int {
 	for _, t := range []technique{tRunKey, tWinlogon, tWinService, tAppInit, tCron, tSchTask, tSystemd, tRCScripts,
 		tShellCfg, tXDG, tPreload, tSSHKeys, tSudo, tUdev, tPkgHook, tPowerShell, tCmd, tUnixShell, tVBS, tObfusc,
 		tDecode, tMshta, tRegsvr32, tRundll32, tInhibit, tClearLogs, tClearHist, tFirewall, tNewUser, tSysInfo,
-		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2, tDeadDrop, tDeadDropGet, tPacking} {
+		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2, tDeadDrop, tDeadDropGet, tPacking,
+		tPermMod, tMasquerade, tBeacon} {
 		m[t.id] = t.weight
 	}
 	return m

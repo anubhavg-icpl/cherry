@@ -5,6 +5,20 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+### Added
+- ATT&CK rules for Linux first-stage loaders, which scored only
+  "suspicious" while their payload never arrived (#43). A command line that
+  fetches a file (wget, curl, tftp, busybox ftpget) and then runs that same
+  file is T1105; a chmod that makes it executable adds T1222.002, and the
+  two together are "malicious". A process that runs from /tmp, /var/tmp or
+  /dev/shm under a name that is not its file's is T1036.005. An HTTP GET to
+  a bare IP with three or more single-letter parameters, the shape of the
+  beacon in Mirai's loader, is T1071; with a connection to an unusual port
+  it is "malicious". A download piped into a shell is now also found behind
+  sudo, a shell's path or busybox. Builds, installs and package managers
+  stay clean. Not yet re-tested on the lab's own Mirai and Gafgyt runs
+  (needs the lab): Mirai's run was offline, so its beacon was never seen.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

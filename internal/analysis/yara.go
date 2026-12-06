@@ -83,11 +83,19 @@ func withYaraVerdict(v Verdict, files []Card) Verdict {
 		rules = append(rules, r)
 	}
 	sort.Strings(rules)
+	// One family counts once: rule packs overlap (YARA Forge ships CAPE's
+	// rules under its own names, so CAPE_Quasarrat_Kingrat and CAPE's
+	// quasarrat_kingrat both fire on one Quasar payload). Each still gets a
+	// reason line, as corroboration, but only the first adds weight.
+	scored := map[string]bool{}
 	for _, r := range rules {
 		m := seen[r]
 		why := "YARA " + r
-		if m.Family != "" {
-			v.Score += yaraFamilyWeight
+		if fam := strings.ToLower(m.Family); fam != "" {
+			if !scored[fam] {
+				v.Score += yaraFamilyWeight
+			}
+			scored[fam] = true
 			why += " (" + m.Family + " family)"
 		} else {
 			v.Score += yaraWeight

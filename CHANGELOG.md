@@ -35,6 +35,8 @@ All notable changes to Cherry. The format follows
   service): yr 1.25.0 crashed with SIGFPE on a real ruleset without it,
   so drops were never scanned on a service-run host.
 - A remote-guest host starts without qemu-img/vncviewer.
+- A malware family matched by two rule packs (YARA Forge ships CAPE's
+  rules renamed) adds its weight once; both rules are still listed.
 - A guest can no longer post event types the host writes itself (yara,
   samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
   guest could have forged a YARA match and chosen its own verdict.

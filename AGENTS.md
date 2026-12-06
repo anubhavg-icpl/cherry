@@ -12,6 +12,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 |---|---|
 | Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
 | Linux agent .deb/.rpm | `just package [version]` → `dist/` (pinned nfpm via `go run`) |
+| Optional CAPEv2 YARA pack | `just yara-cape` → `rules/yara/cape/` (GPL-3.0 data, pinned commit + self-computed sha256; never commit it) |
 | Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional: the UI's Screen tab is the viewer) |
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |

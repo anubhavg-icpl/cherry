@@ -12,6 +12,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 |---|---|
 | Build the binaries | `just build` (`cherry` + `bin/cherry-agent.exe` + static `bin/cherry-agent-linux`) |
 | Linux agent .deb/.rpm | `just package [version]` → `dist/` (pinned nfpm via `go run`) |
+| Optional CAPEv2 YARA pack | `just yara-cape` → `rules/yara/cape/` (GPL-3.0 data, pinned commit + self-computed sha256; never commit it) |
 | Run (repo root) | `./cherry` (needs libvirt socket access and `qemu-img`; `vncviewer` optional: the UI's Screen tab is the viewer) |
 | Guest isolation | `sudo ./cherry firewall [-wan IF] [-net CIDR] [-remove \| -install-unit \| -remove-unit]` |
 | Full gate | `just check` = `gofmt -l .` (empty), `go vet ./...`, Windows vet of the agent, `go test -race ./...` |
@@ -39,7 +40,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | offline runs (#34) | `vm/xmlgen.go` filterXML (the VM's nwfilter), `capture/dns.go` sinkhole, `capture/proxy.go` offlineReply, switched by `web.Server.Offline` |
 | `internal/analysis/attackgen` | regenerates `analysis/attack_matrix.json` (GENERATED: don't hand-edit) from MITRE's STIX, pinned by tag + SHA-256; `matrix_test.go` fails when a tagged technique leaves ATT&CK |
 | `internal/capa` | capa (`capa -j`, separate process) on dropped PE/ELF via a one-worker, bounded queue; results are `capa` events via `Store.AppendTo`, static, kept out of verdict and matrix (`analysis/capa.go`) |
-| `internal/agent/execwatch*.go` | Linux exec events from the kernel's process connector (root; `CONFIG_PROC_EVENTS`), sharing `procDiff` with the poller so nothing is reported twice; `intermediateExec` drops trampolines like `systemd-executor` |
+| `internal/agent/execwatch*.go` | Linux exec events from the kernel's process connector (root; `CONFIG_PROC_EVENTS`), sharing `procDiff` with the poller so nothing is reported twice; `intermediateExec` drops trampolines like `systemd-executor`. A child gone from /proc before `readExec` still goes out (parent from the FORK event's bounded `forkTable`, a `Note`); `Saw` matches such records by PID + parent, not name |
 | `internal/agent/filewatch*.go` | Linux close-write events (fanotify, `FAN_MARK_FILESYSTEM`; root) pushed into the same `fileScanner` (`pushed`, under its lock) as the 5 s scan, filtered by `underRoots` = the scanner's own depth/skip rule; the agent's own writes are ignored by PID |
 | `internal/agent/etw*.go` | Windows ETW (#37): one NT Kernel Logger session shared by exec and file watchers (`theKernelTrace`); struct sizes are compile-time checked (64-bit only; `etw_windows_other.go` polls). Real-kernel test: `CHERRY_KERNEL_E2E=1` as root/Administrator runs `TestRealKernelReports…` (built with `go test -c`, run on throwaway cloud VMs) |
 | `internal/agent/memdump*.go` | Windows process memory dumps for YARA in autorun sessions: target/region choice is pure (`memdump.go`), the Win32 reads in `memdump_windows.go`; drop path `memory:<pid>:<image>` + a `memdump` event whose field names are a host contract (`TestMemdumpEventIsTheHostContract`) |

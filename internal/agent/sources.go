@@ -20,6 +20,9 @@ type Proc struct {
 	Name      string
 	Path      string
 	Cmdline   string
+	// Note is set by the Linux exec watcher on a process it could not read
+	// in full (readExec): it exited first. Empty everywhere else.
+	Note string
 }
 
 // Conn is one TCP table row (v4 and v6). State uses the names PowerShell's

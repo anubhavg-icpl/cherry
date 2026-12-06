@@ -42,3 +42,13 @@ internal/analysis/attack_matrix.json
 db/msft-public-ips.csv
   Microsoft public IP address space, from
   https://www.microsoft.com/en-us/download/details.aspx?id=53602
+
+-------------------------------------------------------------------------------
+Optional third-party data NOT shipped with Cherry
+
+CAPEv2 YARA rules (rules/yara/cape/, fetched by `just yara-cape`)
+  Malware-family YARA rules from data/yara/CAPE/ of CAPEv2
+  (https://github.com/kevoreilly/CAPEv2), licensed under the GNU General
+  Public License version 3. They are not in this repository nor in any
+  Cherry binary: the recipe downloads them on the user's machine, with
+  CAPEv2's LICENSE beside them, and Cherry reads them at run time as data.

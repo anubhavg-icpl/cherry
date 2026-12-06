@@ -25,7 +25,17 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
   rules (`.yar`/`.yara`, any folders) in `rules/yara/` in the Cherry folder,
   e.g. a clone of https://github.com/Neo23x0/signature-base, and restart
   Cherry: they are compiled at startup, and files that do not parse are
-  skipped.
+  skipped. Cherry ships no rules. Where to get some:
+  - your own, or a clone of signature-base or a YARA Forge release
+    (https://github.com/YARAHQ/yara-forge/releases), unpacked under
+    `rules/yara/`;
+  - CAPEv2's malware-family rules (~114 files, written for unpacked
+    payloads, so they fit files dropped at run time): `just yara-cape`
+    downloads them at a pinned commit, checks the archive's sha256 and puts
+    them in `rules/yara/cape/` with CAPE's `LICENSE`. They are GPL-3.0:
+    data Cherry loads at run time, fetched by you and never part of
+    Cherry's MIT/Apache source or binaries. If you redistribute them, the
+    GPL applies to them.
 - Optional: Wireshark's `dumpcap`, for a packet capture of every run
   (`wireshark-cli` on Arch, `wireshark-common` on Debian/Ubuntu); your user
   must be in the `wireshark` group (`sudo usermod -aG wireshark "$USER"`,

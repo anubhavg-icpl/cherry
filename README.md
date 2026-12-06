@@ -86,3 +86,5 @@ Cherry began as a Go rewrite of a Python sandbox by Lyam Zambaz (BSD 3-Clause). 
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+
+Detection rules are not part of Cherry: YARA and Suricata rules are data you put in `rules/` and Cherry loads at run time. The optional CAPEv2 YARA pack (`just yara-cape`, see [docs/GETSTARTED.md](docs/GETSTARTED.md)) is GPL-3.0 and is downloaded on your machine, never shipped in this repository.

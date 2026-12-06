@@ -34,12 +34,18 @@
 // sub-millisecond children turns out to matter in practice; audit is not,
 // because it rewrites guest-wide audit state other tools own.
 //
+// FORK and COMM records of the sample's own processes become reports too
+// (fork-only children, renames): lineage.go, which says why and how bounded.
+//
 // This file is the OS-independent half: the wire parser, tested anywhere.
 // The socket is execwatch_linux.go. Polling stays: it primes the baseline,
 // and covers kernels without proc events or a dropped (ENOBUFS) burst.
 package agent
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 // Wire constants from include/uapi/linux/connector.h and cn_proc.h.
 const (
@@ -48,24 +54,30 @@ const (
 	procCnMcastListen = 1          // PROC_CN_MCAST_LISTEN
 	procEventFork     = 0x00000001 // PROC_EVENT_FORK
 	procEventExec     = 0x00000002 // PROC_EVENT_EXEC
+	procEventComm     = 0x00000200 // PROC_EVENT_COMM
 	nlmsgHdrLen       = 16         // struct nlmsghdr
 	cnMsgLen          = 20         // struct cn_msg: id{idx,val} seq ack len flags
 	procEventHdrLen   = 16         // struct proc_event: what cpu timestamp_ns
 )
 
 // cnEvent is one proc-connector record the agent uses: an exec of a
-// process (thread-group leader), or a fork that created a new process.
+// process (thread-group leader), a fork that created a new process, or a
+// process (leader) renaming itself (lineage.go).
 type cnEvent struct {
-	exec   bool   // false: a fork
-	pid    uint32 // the process (tgid) that exec'd, or the forked child
+	exec   bool   // false: a fork, unless rename
+	rename bool   // PROC_EVENT_COMM
+	pid    uint32 // the process (tgid) that exec'd or renamed, or the forked child
 	parent uint32 // fork only: the parent's tgid
+	comm   string // rename only: the new comm (at most 15 bytes)
 }
 
-// parseProcEvents returns the execs and process forks in one datagram of
-// netlink messages. The kernel writes host byte order; every Cherry guest
+// parseProcEvents returns the execs, process forks and renames in one datagram
+// of netlink messages. The kernel writes host byte order; every Cherry guest
 // is little-endian (x86-64, arm64). Layouts (cn_proc.h, after the 16-byte
 // proc_event header): exec = process_pid, process_tgid; fork =
-// parent_pid, parent_tgid, child_pid, child_tgid.
+// parent_pid, parent_tgid, child_pid, child_tgid; comm = process_pid,
+// process_tgid, char comm[16] (NUL-terminated). The kernel sends COMM on
+// prctl(PR_SET_NAME) and on a write to /proc/<pid>/comm, not on exec.
 func parseProcEvents(b []byte) []cnEvent {
 	le := binary.LittleEndian
 	var out []cnEvent
@@ -93,6 +105,16 @@ func parseProcEvents(b []byte) []cnEvent {
 					if cpid == ctgid {
 						out = append(out, cnEvent{pid: ctgid, parent: ptgid})
 					}
+				}
+			case procEventComm:
+				// A thread naming itself (Go, Java and Chrome name their
+				// threads) is not the process's name: leaders only.
+				if len(d) >= 24 && le.Uint32(d[0:4]) == le.Uint32(d[4:8]) {
+					c := d[8:24]
+					if i := bytes.IndexByte(c, 0); i >= 0 {
+						c = c[:i]
+					}
+					out = append(out, cnEvent{rename: true, pid: le.Uint32(d[4:8]), comm: string(c)})
 				}
 			}
 		}

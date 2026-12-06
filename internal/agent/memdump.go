@@ -10,7 +10,11 @@
 //
 // This file is the portable half (selection, ordering, capping, the session
 // scheduler), tested on any OS; memdump_windows.go reads memory
-// (VirtualQueryEx + ReadProcessMemory) and memdump_other.go is a stub.
+// (VirtualQueryEx + ReadProcessMemory), memdump_linux.go reads
+// /proc/<pid>/maps + /proc/<pid>/mem (its region plan is the portable
+// memdump_maps.go), and memdump_other.go is a stub. Linux has the same
+// contract, caps and schedule; only the crash trigger is Windows-only (there
+// is no WER on Linux: a Linux crash is caught only by the early dumps).
 //
 // Invariants:
 //   - Only autorun sessions dump (the agent knows when and what it started).
@@ -19,9 +23,11 @@
 //     anything run from the extraction folder, or a process whose command line
 //     names the sample; plus their descendants by parent PID, whatever their
 //     image, because .NET RATs hollow RegAsm.exe / MSBuild.exe / AppLaunch.exe)
-//     and any other new process whose image is outside %SystemRoot% and
-//     Program Files. Never the agent itself, nor the system-image launchers it
-//     spawns to start the sample (cmd /c start, explorer "<path>").
+//     and any other new process whose image is outside the OS's dirs
+//     (memdumpSystemDirs: %SystemRoot% and Program Files on Windows; /usr,
+//     /lib*, /bin, /sbin, /snap on Linux). Never the agent itself, nor the
+//     system-image launchers it spawns to start the sample (cmd /c start,
+//     explorer "<path>", /bin/sh <script>).
 //   - Each dump is at most dropMax (32 MiB) bytes; the host enforces the same.
 //     A session dumps at most memdumpMaxProcs distinct processes and
 //     memdumpMaxBytes bytes in all (the host's drop quota is 512 MiB).
@@ -64,7 +70,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,18 +153,44 @@ type targetRule struct {
 	Self       uint32   // the agent's PID
 	Sample     string   // the file the agent started
 	Dest       string   // the folder samples are extracted into
-	SystemDirs []string // %SystemRoot%, Program Files: their images are targets only in the sample tree
+	SystemDirs []string // the OS's dirs (memdumpSystemDirs): their images are targets only in the sample tree
 }
 
-// underDir reports whether path is dir or inside it, Windows-style
-// (case-insensitive, either separator), and also for '/' paths.
+// underDir reports whether path is dir or inside it. The OS is told by dir:
+// a dir starting with '/' is a Linux path, compared exactly (Linux names
+// are case-sensitive: /usr is not /USR, and a sample may live in /home/a/Usr);
+// any other dir is Windows-style, case-insensitive, either separator.
 func underDir(path, dir string) bool {
 	if path == "" || dir == "" {
 		return false
 	}
 	norm := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, `\`, "/")) }
+	if strings.HasPrefix(dir, "/") {
+		norm = func(s string) string { return s }
+	}
 	p, d := norm(path), strings.TrimRight(norm(dir), "/")
 	return p == d || strings.HasPrefix(p, d+"/")
+}
+
+// cmdlineNames reports whether a command line mentions path (a launcher
+// such as `cmd /c start "" <sample>` or `/bin/sh <sample>`); case-folded
+// only for Windows paths, like underDir.
+func cmdlineNames(cmdline, path string) bool {
+	if path == "" {
+		return false
+	}
+	if strings.HasPrefix(path, "/") {
+		return strings.Contains(cmdline, path)
+	}
+	return strings.Contains(strings.ToLower(cmdline), strings.ToLower(path))
+}
+
+// samePath compares two image paths the way underDir compares dirs.
+func samePath(a, b string) bool {
+	if strings.HasPrefix(a, "/") || strings.HasPrefix(b, "/") {
+		return a == b
+	}
+	return strings.EqualFold(a, b)
 }
 
 func underAny(path string, dirs []string) bool {
@@ -187,8 +218,9 @@ func chooseTargets(baseline map[uint32]string, cur []Proc, r targetRule) []Proc 
 		fresh = append(fresh, p)
 	}
 	isRoot := func(p Proc) bool {
-		if r.Sample != "" && (strings.EqualFold(p.Path, r.Sample) ||
-			strings.Contains(strings.ToLower(p.Cmdline), strings.ToLower(r.Sample))) {
+		// trimDeleted: a Linux sample that unlinked its own file (Mirai
+		// does at once) reads as "<path> (deleted)" (procfs.go).
+		if r.Sample != "" && (samePath(trimDeleted(p.Path), r.Sample) || cmdlineNames(p.Cmdline, r.Sample)) {
 			return true
 		}
 		return underDir(p.Path, r.Dest)
@@ -621,14 +653,13 @@ func (a *Agent) startMemdumps(ctx context.Context, wg *sync.WaitGroup, tap *memd
 	}
 	dir := a.cfg.DumpDir
 	if dir == "" {
-		exe, err := os.Executable()
-		if err != nil {
+		var err error
+		// Outside every watched file root (FileRoots), so the file scanner
+		// never reports the agent's own dumps: see memdumpDir per OS.
+		if dir, err = memdumpDir(); err != nil {
 			a.cfg.Logf("memdump: %v", err)
 			return nil
 		}
-		// Beside the agent (%ProgramFiles%\Cherry), outside every watched
-		// file root, so the file scanner never reports the agent's own dumps.
-		dir = filepath.Join(filepath.Dir(exe), "memdumps")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		a.cfg.Logf("memdump: %v", err)

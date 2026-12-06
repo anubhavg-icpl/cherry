@@ -21,8 +21,11 @@ type Proc struct {
 	Path      string
 	Cmdline   string
 	// Note is set by the Linux exec watcher on a process it could not read
-	// in full (readExec): it exited first. Empty everywhere else.
+	// in full (readExec): it exited first; or on a fork-only child or a
+	// rename of the sample's processes (lineage.go). Empty everywhere else.
 	Note string
+	// kind: which watcher record this is (lineage.go); kindExec for polls.
+	kind procKind
 }
 
 // Conn is one TCP table row (v4 and v6). State uses the names PowerShell's
@@ -70,9 +73,10 @@ type Sources struct {
 	// nil means Windows: every explorer.exe.
 	TreeRoot func(Proc) bool
 	// Execs, when set, reports processes too short-lived for the poller
-	// (#36); nil = polling only (Windows for now).
+	// (#36); nil = polling only. On Linux it is also a lineageSource
+	// (lineage.go): fork-only children and renames of the sample.
 	Execs ExecSource
 	// FileWrites, when set, reports files written between two scans (#36);
-	// nil = the scanner only (Windows for now).
+	// nil = the scanner only.
 	FileWrites FileWatch
 }

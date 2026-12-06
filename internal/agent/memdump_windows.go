@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"unsafe"
 
@@ -49,6 +50,16 @@ func memdumpSystemDirs() []string {
 		}
 	}
 	return dirs
+}
+
+// memdumpDir is beside the agent (%ProgramFiles%\Cherry), outside every
+// watched file root.
+func memdumpDir() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(exe), "memdumps"), nil
 }
 
 func osDumpMemory(pid uint32, image string, w io.Writer, max int64) (int, error) {

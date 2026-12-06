@@ -233,8 +233,17 @@ func trustHostCALinux(caURL string) error {
 // FileRoots are the folders watched for file activity (files.go): the
 // world-writable drop zones, the analyst's home (caches skipped: browsers
 // churn them) and where installers put programs.
+//
+// ORDER MATTERS: the scan walks roots in this order under one entry cap
+// (fileScanMax), and a capped scan reports deletions only in roots it
+// walked in full (files.go next). The Desktop, which holds the sample's
+// own folder (Desktop/temp), goes FIRST, so a sample deleting its own file
+// (Mirai unlinks itself at start) is reported even when the rest of the
+// home is too big for the cap. It is walked again inside home: the same
+// paths, so nothing is reported twice.
 func FileRoots(home string) []FileRoot {
 	return []FileRoot{
+		{Dir: filepath.Join(home, "Desktop"), Depth: 3}, // = home's Depth 4, one level down
 		{Dir: "/tmp", Depth: 3},
 		{Dir: "/var/tmp", Depth: 3},
 		{Dir: "/dev/shm", Depth: 2},

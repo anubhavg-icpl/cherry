@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -66,4 +67,30 @@ func TestDefaultHomeIsTheSudoUsersHome(t *testing.T) {
 	if h := DefaultHome(); h != "/root" {
 		t.Fatalf("unknown sudo user: %q, want $HOME", h)
 	}
+}
+
+// Mirai unlinks its own file at start. The scanner must report that even
+// when the analyst's home holds more entries than one scan may visit
+// (fileScanMax): a capped scan reports no deletions in roots it did not
+// finish, so the sample's folder must be a root walked, in full, first.
+func TestSampleDeletingItselfIsReportedWhenTheHomeOverflowsTheScanCap(t *testing.T) {
+	home := t.TempDir()
+	sample := filepath.Join(home, "Desktop", "temp", "mirai")
+	write(t, sample, "\x7fELF")
+	for i := range 60 {
+		write(t, filepath.Join(home, ".config", "app", fmt.Sprintf("f%02d", i)), "x")
+	}
+	s := newFileScanner(FileRoots(home))
+	s.max = 40 // the home alone is over it; the real cap is the same rule at 20000
+	s.next()
+	if err := os.Remove(sample); err != nil {
+		t.Fatal(err)
+	}
+	evs := s.next()
+	for _, e := range evs {
+		if e.Action == "deleted" && e.Path == sample {
+			return
+		}
+	}
+	t.Fatalf("self-deletion of %s not reported: %s", sample, actions(evs))
 }

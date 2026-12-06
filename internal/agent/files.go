@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -67,6 +68,7 @@ type fileInfo struct {
 type fileScanner struct {
 	mu       sync.Mutex
 	roots    []FileRoot
+	max      int // entries per scan: fileScanMax (tests lower it)
 	prev     map[string]fileInfo
 	capped   bool            // the cap was already reported this session
 	gone     map[string]bool // pushed paths already deleted (pushedGone)
@@ -74,13 +76,15 @@ type fileScanner struct {
 }
 
 func newFileScanner(roots []FileRoot) *fileScanner {
-	return &fileScanner{roots: roots, uploaded: map[string]bool{}}
+	return &fileScanner{roots: roots, max: fileScanMax, uploaded: map[string]bool{}}
 }
 
-// scan returns the current view and whether the entry cap was hit.
-func (s *fileScanner) scan() (map[string]fileInfo, bool) {
+// scan returns the current view, whether the entry cap was hit, and the
+// roots walked in full before it was (in roots order: see FileRoots).
+func (s *fileScanner) scan() (map[string]fileInfo, bool, []FileRoot) {
 	cur := map[string]fileInfo{}
 	visited := 0
+	var complete []FileRoot
 	for _, r := range s.roots {
 		root := filepath.Clean(r.Dir)
 		base := strings.Count(root, string(filepath.Separator))
@@ -91,7 +95,7 @@ func (s *fileScanner) scan() (map[string]fileInfo, bool) {
 				}
 				return nil
 			}
-			if visited++; visited > fileScanMax {
+			if visited++; visited > s.max {
 				return fs.SkipAll
 			}
 			if d.IsDir() {
@@ -108,8 +112,11 @@ func (s *fileScanner) scan() (map[string]fileInfo, bool) {
 			}
 			return nil
 		})
+		if visited <= s.max {
+			complete = append(complete, r)
+		}
 	}
-	return cur, visited > fileScanMax
+	return cur, visited > s.max, complete
 }
 
 func skipped(name string, skip []string) bool {
@@ -124,7 +131,7 @@ func skipped(name string, skip []string) bool {
 // next scans and returns the changes since the last call; the first call
 // only records the baseline.
 func (s *fileScanner) next() []FileEvent {
-	cur, capped := s.scan() // outside the lock: a walk takes a while
+	cur, capped, complete := s.scan() // outside the lock: a walk takes a while
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.prev == nil {
@@ -141,7 +148,7 @@ func (s *fileScanner) next() []FileEvent {
 			out = append(out, describe("modified", p, fi))
 		}
 	}
-	if !capped { // a capped scan misses entries: they are not deletions
+	if !capped {
 		for p, fi := range s.prev {
 			if _, ok := cur[p]; !ok {
 				out = append(out, FileEvent{Action: "deleted", Path: p, Size: fi.size})
@@ -149,13 +156,24 @@ func (s *fileScanner) next() []FileEvent {
 		}
 		s.prev = cur
 	} else {
+		// A capped scan misses entries: they are not deletions, EXCEPT in
+		// the roots walked in full before the cap (the sample's own folder
+		// is first, FileRoots): a sample deleting itself must not hide
+		// behind a large home directory.
+		// underRoots: the same depth and skip rules the walk applied.
+		for p, fi := range s.prev {
+			if _, ok := cur[p]; !ok && underRoots(p, complete) {
+				out = append(out, FileEvent{Action: "deleted", Path: p, Size: fi.size})
+				delete(s.prev, p)
+			}
+		}
 		for p, fi := range cur {
 			s.prev[p] = fi
 		}
 	}
 	if capped && !s.capped {
 		s.capped = true
-		out = append(out, FileEvent{Action: "truncated", Note: "more than 20000 entries under the watched folders; later scans see only part of them"})
+		out = append(out, FileEvent{Action: "truncated", Note: fmt.Sprintf("more than %d entries under the watched folders; later scans see only part of them", s.max)})
 	}
 	sortEvents(out)
 	return out

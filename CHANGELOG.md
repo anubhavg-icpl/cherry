@@ -6,6 +6,20 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- Linux process memory dumps for YARA, same contract, caps and schedule as
+  Windows (early dumps, the 30 s / 120 s rounds, "end"): `/proc/<pid>/maps`
+  picks the regions (executable first, anonymous code included: a UPX-packed
+  ELF unpacks there; system libraries, `[vdso]`/`[vvar]` and devices left
+  out; the sample's own image kept even after it deleted itself) and
+  `/proc/<pid>/mem` is read around unreadable pages. Dumps wait in
+  `/var/lib/cherry-agent/memdumps`. A real Mirai run on Ubuntu 24.04 matched
+  nothing statically; Windows RATs were identified only from their dumps.
+- The Linux agent reports what a Mirai-style sample does to hide: a child
+  it forks without exec (daemonizing, workers) shows as a process named by
+  the comm it runs under, with the forking sample as parent and a Note; a
+  rename of a sample process (`prctl(PR_SET_NAME)`, `/proc/<pid>/comm`)
+  shows as a process event with the new name and a Note. Only the sample's
+  own process tree, bounded; one card per PID with the poller.
 - Memory dumps of samples that die young: each new process of the sample
   is also dumped 3 s and 8 s after the agent first sees it, and a crashing
   one is dumped the moment WerFault.exe names it (`-p <pid>`), while
@@ -200,6 +214,12 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- A sample deleting its own file is reported even when the analyst's home
+  holds more than the scanner's 20000-entry cap: a capped scan used to
+  report no deletions at all. The Linux Desktop is now scanned first and
+  deletions are reported in every folder walked in full.
+- An exec report could be repeated by the poller when a poll that started
+  before the exec finished after it.
 - One guest per session. With remote guests on a shared subnet (AWS lab),
   any other guest that polled during a run (an image-build instance, a
   stale guest, another analyst's VM) was handed the session and its

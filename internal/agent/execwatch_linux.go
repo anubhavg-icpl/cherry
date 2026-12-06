@@ -22,10 +22,16 @@ import (
 // Debian guest's feed in the libvirt e2e.
 var intermediateExec = map[string]bool{"systemd-executor": true}
 
-// procConnector watches execs and reads each process from root (/proc).
+// procConnector watches execs and reads each process from root (/proc);
+// as a lineageSource it also reports the sample tree's fork-only children
+// and renames (lineage.go).
 type procConnector struct{ root string }
 
 func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error {
+	return c.watchLineage(ctx, nil, fn)
+}
+
+func (c procConnector) watchLineage(ctx context.Context, t procTracker, fn func(p, parent Proc)) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_CONNECTOR)
 	if err != nil {
 		return fmt.Errorf("proc connector socket: %w", err)
@@ -35,8 +41,9 @@ func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error
 		return fmt.Errorf("proc connector bind: %w", err)
 	}
 	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, 4<<20) // bursts (a fork loop) must not overrun it
-	// A receive timeout so the loop notices ctx ending.
-	tv := unix.NsecToTimeval(int64(500 * time.Millisecond))
+	// A receive timeout so the loop notices ctx ending, and hands out the
+	// fork-only children whose grace (forkExecGrace) passed on a quiet guest.
+	tv := unix.NsecToTimeval(int64(100 * time.Millisecond))
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
 		return err
 	}
@@ -54,28 +61,42 @@ func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error
 	buf := make([]byte, 64<<10)
 	cmdBuf := make([]byte, maxCmdline)
 	var forks forkTable
+	lin := newLineage(c.root, t)
 	for ctx.Err() == nil {
 		n, _, err := unix.Recvfrom(fd, buf, 0)
 		switch {
 		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
-			continue
+			n = 0
 		case errors.Is(err, unix.ENOBUFS):
-			continue // events were lost; the poller still catches the long-lived ones
+			n = 0 // events were lost; the poller still catches the long-lived ones
 		case err != nil:
 			return fmt.Errorf("proc connector: %w", err)
 		}
+		now := time.Now()
 		// Each record is handled here, on the receiving goroutine, before
-		// the next recv: batching happens only after Saw (agent.go).
+		// the next recv: batching happens only after Saw (agent.go). The
+		// order matters: the exec of the sample reaches fn (which puts it
+		// in the tracker) before its own forks are looked at.
 		for _, e := range parseProcEvents(buf[:n]) {
-			if !e.exec {
+			switch {
+			case e.rename:
+				if p, ok := lin.rename(e.pid, e.comm, now); ok {
+					fn(p, Proc{PID: p.PPID, Name: readName(c.root, p.PPID)})
+				}
+			case !e.exec:
 				forks.put(e.pid, e.parent)
-				continue
+				lin.fork(e.pid, e.parent, now)
+			default:
+				lin.exec(e.pid)
+				p, ok := readExec(c.root, e.pid, &forks, cmdBuf)
+				if !ok || (intermediateExec[p.Name] && p.Note != noteGone) {
+					continue // a kernel thread, or a trampoline
+				}
+				fn(p, Proc{PID: p.PPID, Name: readName(c.root, p.PPID)})
 			}
-			p, ok := readExec(c.root, e.pid, &forks, cmdBuf)
-			if !ok || (intermediateExec[p.Name] && p.Note != noteGone) {
-				continue // a kernel thread, or a trampoline
-			}
-			fn(p, Proc{PID: p.PPID, Name: readName(c.root, p.PPID)})
+		}
+		for _, r := range lin.due(now) {
+			fn(r[0], r[1])
 		}
 	}
 	return nil

@@ -62,6 +62,7 @@ type procKey struct {
 type procDiff struct {
 	mu     sync.Mutex
 	seen   map[procKey]bool // the last poll, plus exec reports: what New diffs against
+	pushed map[procKey]bool // exec reports since the last New: carried one poll further
 	ident  map[uint32]procIdent
 	prev   map[uint32]procIdent // the poll before: an exec event can be a poll late
 	primed bool
@@ -97,18 +98,28 @@ func sameImage(a, b string) bool {
 //     exec of the same gone PID, e.g. systemd-executor then the unit).
 //     A PID reused under the same parent within two polls would be
 //     dropped: rarer than the duplicate it prevents.
+//   - kindForked (lineage.go): Name is the comm the child runs under, but
+//     the poller names it by its executable (its parent's); it is matched,
+//     and recorded, under pollName, so a poll of the same PID neither
+//     suppresses a first fork record wrongly nor repeats one: one card per
+//     PID. kindRenamed records never come here (agent.go).
 func (d *procDiff) Saw(p Proc) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.primed {
 		return false
 	}
+	name := pollName(p)
 	for _, m := range []map[uint32]procIdent{d.ident, d.prev} {
 		id, ok := m[p.PID]
 		if !ok {
 			continue
 		}
 		switch {
+		case p.kind == kindForked:
+			if sameImage(id.name, name) {
+				return false
+			}
 		case p.Note == noteGone:
 			if p.PPID != 0 && id.ppid == p.PPID {
 				return false
@@ -121,9 +132,21 @@ func (d *procDiff) Saw(p Proc) bool {
 			return false
 		}
 	}
-	d.seen[procKey{p.PID, p.Name, p.Path}] = true
-	d.ident[p.PID] = procIdent{p.Name, p.Cmdline != "", p.PPID}
+	k := procKey{p.PID, name, p.Path}
+	d.seen[k] = true
+	if d.pushed == nil {
+		d.pushed = map[procKey]bool{}
+	}
+	d.pushed[k] = true
+	d.ident[p.PID] = procIdent{name, p.Cmdline != "", p.PPID}
 	return true
+}
+
+// ready reports whether the baseline poll has been taken.
+func (d *procDiff) ready() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.primed
 }
 
 // procEventOf shapes one exec'd process like the poller does.
@@ -148,6 +171,14 @@ func (d *procDiff) New(cur []Proc) []ProcEvent {
 		byPID[p.PID] = p
 		ident[p.PID] = procIdent{p.Name, p.Cmdline != "", p.PPID}
 	}
+	// A poll's /proc read can start before an exec or fork report and
+	// finish after it: that snapshot lacks the process, and without the
+	// carry-over the NEXT poll, which has it, would report it a second
+	// time. Each report is therefore kept in seen for one more poll.
+	for k := range d.pushed {
+		next[k] = true
+	}
+	d.pushed = nil
 	prev, primed := d.seen, d.primed
 	d.seen, d.primed = next, true
 	d.prev, d.ident = d.ident, ident

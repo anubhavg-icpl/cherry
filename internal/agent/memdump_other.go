@@ -1,8 +1,7 @@
-//go:build !windows
+//go:build !windows && !linux
 
-// memdump_other.go: no process memory dumps off Windows (memdump.go). The
-// Linux agent could read /proc/<pid>/mem one day; until then autorun
-// sessions there simply have no "memdump" events.
+// memdump_other.go: no process memory dumps off Windows and Linux
+// (memdump.go); autorun sessions elsewhere simply have no "memdump" events.
 package agent
 
 import (
@@ -12,8 +11,10 @@ import (
 
 const memdumpSupported = false
 
-func osDumpMemory(uint32, string, io.Writer, int64) (int, error) {
-	return 0, errors.New("memdump: Windows only")
-}
+var errNoMemdump = errors.New("memdump: Windows and Linux only")
+
+func osDumpMemory(uint32, string, io.Writer, int64) (int, error) { return 0, errNoMemdump }
 
 func memdumpSystemDirs() []string { return nil }
+
+func memdumpDir() (string, error) { return "", errNoMemdump }

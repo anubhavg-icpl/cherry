@@ -48,9 +48,10 @@ type Config struct {
 	// (autorun.go); nil = the OS's startSample.
 	StartSample func(path, home string) error
 	// DumpMemory reads a process's memory for the host's YARA (memdump.go);
-	// nil = this OS's reader (Windows only; elsewhere no dumps).
+	// nil = this OS's reader (Windows and Linux; elsewhere no dumps).
 	DumpMemory MemDumper
-	// DumpDir holds dumps until uploaded; "" = beside the agent's binary.
+	// DumpDir holds dumps until uploaded; "" = this OS's memdumpDir
+	// (beside the binary on Windows, /var/lib/cherry-agent on Linux).
 	DumpDir string
 	// MemdumpAt are the dump rounds' offsets from the autorun start; nil =
 	// defaultMemdumpAt.
@@ -257,6 +258,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 	primed := make(chan struct{})
 	var pd procDiff
 	var rd regDiff
+	tree := newSampleTree(a.cfg.Dest) // lineage.go: whose forks and renames are reported
 	nd := netDiff{hostIP: a.hostIP}
 	go1 := func(every time.Duration, tick func()) {
 		wg.Add(1)
@@ -292,6 +294,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 			return
 		}
 		tap.see(procs...)
+		tree.observe(procs...) // a sample whose exec event was lost still gets its tree
 		if ev := pd.New(procs); len(ev) > 0 {
 			a.post(ctx, "proc", ev)
 		}
@@ -337,24 +340,47 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 		// Exec events (#36), batched: a fork loop must not become one POST
 		// per process. Full buffer = drop; the poller still sees survivors.
 		execs := make(chan ProcEvent, 4096)
+		send := func(ev ProcEvent) {
+			select {
+			case execs <- ev:
+			default:
+			}
+		}
+		report := func(p, parent Proc) {
+			// Synchronously, before the watcher reads its next record: the
+			// sample's exec must be in the tree before its forks arrive.
+			tree.observe(p)
+			if p.kind == kindRenamed {
+				// The same process under a new name, not a new one: no Saw
+				// (it would take over the PID's identity), no memdumper.
+				if pd.ready() {
+					send(procEventOf(p, parent))
+				}
+				return
+			}
+			// Before Saw's dedupe: the memdumper keeps its own record,
+			// and a WerFault seen here is ~1 s ahead of the next poll.
+			// It knows processes by the poller's name (pollName).
+			mp := p
+			mp.Name = pollName(p)
+			if parent.PID != 0 {
+				tap.see(parent, mp)
+			} else {
+				tap.see(mp)
+			}
+			if pd.Saw(p) {
+				send(procEventOf(p, parent))
+			}
+		}
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			err := s.Execs.Watch(ctx, func(p, parent Proc) {
-				// Before Saw's dedupe: the memdumper keeps its own record,
-				// and a WerFault seen here is ~1 s ahead of the next poll.
-				if parent.PID != 0 {
-					tap.see(parent, p)
-				} else {
-					tap.see(p)
-				}
-				if pd.Saw(p) {
-					select {
-					case execs <- procEventOf(p, parent):
-					default:
-					}
-				}
-			})
+			var err error
+			if ls, ok := s.Execs.(lineageSource); ok {
+				err = ls.watchLineage(ctx, tree, report)
+			} else {
+				err = s.Execs.Watch(ctx, report)
+			}
 			if err != nil {
 				a.cfg.Logf("exec watch unavailable, polling only: %v", err)
 			}

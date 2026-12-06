@@ -1,0 +1,203 @@
+// record: the README's demo video. It drives Cherry's real UI in headless
+// Chromium the way an analyst does (choose the guest, upload the sample,
+// run, watch the cards arrive, open the tree, ATT&CK, IOCs and a card's
+// details) and records the viewport to an H.264 MP4 with ffmpeg.
+//
+// Point it at a Cherry that has a guest ready (e.g. an SSH tunnel to a lab
+// host). It submits the sample for real: run it only where that sample may
+// run (a malware sample: an isolated lab, offline).
+//
+// Timing: frames are captured at a fixed rate (-fps) and encoded at that
+// rate, so the video is real time, except while waiting for the run, where
+// one frame is kept every -speed frames (a time-lapse, said in the caption).
+// A fixed rate and not Page.startScreencast: screencast frames only arrive
+// when the page changes, which makes ffmpeg timing uneven.
+//
+// The caption bar is injected into the page by the recorder (#rec-caption);
+// it is not part of Cherry's UI.
+//
+//	go run ./dev/record -url http://127.0.0.1:8190 -sample s.zip -os win11 \
+//	  -net 1 -duration 120 -guest 10.77.2.20 -out docs/media/demo.mp4
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/chromedp"
+)
+
+func main() {
+	url := flag.String("url", "http://127.0.0.1:5006", "Cherry UI")
+	sample := flag.String("sample", "", "sample .zip to submit")
+	osName := flag.String("os", "win11", "guest system (the Run form's value)")
+	netMode := flag.String("net", "1", "network: 0 internet, 1 offline")
+	duration := flag.Int("duration", 120, "run length in seconds (the form's values: 60, 120, 300, 600)")
+	guest := flag.String("guest", "", "guest address (remote guests)")
+	out := flag.String("out", "demo.mp4", "output MP4")
+	fps := flag.Int("fps", 5, "frames per second")
+	speed := flag.Int("speed", 5, "time-lapse factor while the run is in progress")
+	browser := flag.String("browser", "chromium", "Chromium or Chrome binary")
+	flag.Parse()
+	if *sample == "" {
+		log.Fatal("-sample is required")
+	}
+	frames, err := os.MkdirTemp("", "cherry-record-")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(frames)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*duration)*time.Second+15*time.Minute)
+	defer cancel()
+	actx, acancel := chromedp.NewExecAllocator(ctx, append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(*browser), chromedp.WindowSize(1440, 900))...)
+	defer acancel()
+	bctx, bcancel := chromedp.NewContext(actx)
+	defer bcancel()
+	if err := chromedp.Do(bctx, chromedp.EmulateViewport(1440, 900), chromedp.Navigate(*url),
+		chromedp.WaitVisible(chromedp.ID("b-run"))); err != nil {
+		log.Fatalf("open %s: %v", *url, err)
+	}
+
+	// ---- the capture loop: every tick a JPEG; while lapse > 1 only every
+	// lapse-th tick is kept ----
+	var lapse atomic.Int64
+	lapse.Store(1)
+	var n atomic.Int64
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		q := int64(85)
+		tick := time.NewTicker(time.Second / time.Duration(*fps))
+		defer tick.Stop()
+		for i := int64(0); ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			if i%lapse.Load() != 0 {
+				continue
+			}
+			r, err := chromedp.Call(bctx, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatJpeg, Quality: &q})
+			if err != nil {
+				continue
+			}
+			os.WriteFile(filepath.Join(frames, fmt.Sprintf("%06d.jpg", n.Add(1))), r.Data, 0o644)
+		}
+	}()
+
+	js := func(s string) {
+		if _, err := chromedp.Run(bctx, chromedp.Evaluate[any]("("+s+", 0)")); err != nil {
+			log.Printf("js: %v", err)
+		}
+	}
+	caption := func(s string) {
+		log.Printf("caption: %s", s)
+		b, _ := json.Marshal(s)
+		js(`(() => { let c = document.getElementById("rec-caption");
+		  if (!c) { c = document.createElement("div"); c.id = "rec-caption";
+		    c.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;" +
+		      "background:rgba(20,20,24,.88);color:#fff;font:600 20px/1.35 system-ui,sans-serif;padding:12px 22px;" +
+		      "border-radius:10px;max-width:80%;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.3)";
+		    document.body.appendChild(c) }
+		  c.textContent = ` + string(b) + `; })()`)
+	}
+	wait := func(d time.Duration) { time.Sleep(d) }
+	do := func(what string, a ...chromedp.Action[chromedp.Void]) {
+		log.Printf("step: %s", what)
+		// a missing element would make chromedp wait forever
+		sctx, scancel := context.WithTimeout(bctx, 20*time.Second)
+		defer scancel()
+		if err := chromedp.Do(sctx, a...); err != nil {
+			log.Printf("%s: %v", what, err)
+		}
+	}
+	tab := func(name string) chromedp.Action[chromedp.Void] {
+		return chromedp.Click(chromedp.CSS(`[data-tab="` + name + `"]`))
+	}
+	scroll := func(y int) { js(`window.scrollTo({top: ` + strconv.Itoa(y) + `, behavior: "smooth"})`) }
+
+	// ---- the tour ----
+	caption("Cherry: an interactive malware sandbox. Run a sample, watch it live.")
+	wait(4 * time.Second)
+	caption("1. Choose the guest, run length and network, then pick the sample")
+	do("form", chromedp.SetValue(chromedp.ID("os"), *osName), chromedp.SetValue(chromedp.ID("net"), *netMode),
+		chromedp.SetValue(chromedp.ID("duration"), strconv.Itoa(*duration)))
+	if *guest != "" {
+		do("guest", chromedp.SetValue(chromedp.ID("guest"), *guest))
+	}
+	// SetValue does not fire change: the form's hints (the internet warning)
+	// follow these fields' change events.
+	js(`["os", "net", "duration", "guest"].forEach(id => document.getElementById(id)?.dispatchEvent(new Event("change", {bubbles: true})))`)
+	abs, _ := filepath.Abs(*sample)
+	do("upload", chromedp.SetUploadFiles(chromedp.ID("sample"), []string{abs}))
+	wait(4 * time.Second)
+	caption("2. Run: Cherry hands the sample to a fresh guest and starts it")
+	do("run", chromedp.Click(chromedp.ID("b-run")))
+	wait(3 * time.Second)
+
+	caption(fmt.Sprintf("3. Activity fills in live as the guest agent reports (%d× speed)", *speed))
+	do("activity", tab("activity"))
+	lapse.Store(int64(*speed))
+	end := time.Now().Add(time.Duration(*duration)*time.Second + 20*time.Second)
+	for y := 0; time.Now().Before(end); y = (y + 450) % 1800 {
+		scroll(y)
+		wait(6 * time.Second)
+	}
+	lapse.Store(1)
+	scroll(0)
+
+	caption("4. The verdict, with the ATT&CK techniques that produced it")
+	wait(6 * time.Second)
+	caption("5. Process tree: what the sample started")
+	do("tree", tab("tree"))
+	wait(6 * time.Second)
+	caption("6. ATT&CK: techniques by tactic; each one opens its events")
+	do("matrix", tab("matrix"))
+	wait(4 * time.Second)
+	js(`document.querySelector("#tab-matrix button.tech")?.click()`)
+	wait(5 * time.Second)
+	js(`document.getElementById("modal-close")?.click()`)
+	caption("7. IOCs: hashes, IPs, domains, URLs, ready to copy or defang")
+	do("iocs", tab("iocs"))
+	wait(5 * time.Second)
+	js(`(() => { const d = [...document.querySelectorAll("#tab-iocs input[type=checkbox]")][0]; d && d.click() })()`)
+	wait(4 * time.Second)
+	caption("8. Every card has details: here, a memory dump or the submitted file")
+	do("activity", tab("activity"))
+	wait(2 * time.Second)
+	js(`(() => { for (const t of ["Process memory dump", "Submitted file"]) for (const a of document.querySelectorAll("article.card"))
+	  if (a.querySelector(".meta b")?.textContent === t) { a.scrollIntoView({block: "center"}); a.querySelector(".btns button").click(); return } })()`)
+	wait(7 * time.Second)
+	js(`document.getElementById("modal-close")?.click()`)
+	scroll(0)
+	caption("Export: HTML report, JSON, PCAP, STIX 2.1, MISP")
+	wait(5 * time.Second)
+
+	close(stop)
+	wg.Wait()
+	log.Printf("%d frames", n.Load())
+	ff := exec.Command("ffmpeg", "-y", "-loglevel", "error", "-framerate", strconv.Itoa(*fps),
+		"-i", filepath.Join(frames, "%06d.jpg"), "-vf", "scale=1280:-2", "-c:v", "libx264",
+		"-preset", "slow", "-crf", "28", "-pix_fmt", "yuv420p", "-movflags", "+faststart", *out)
+	ff.Stdout, ff.Stderr = os.Stdout, os.Stderr
+	if err := ff.Run(); err != nil {
+		log.Fatalf("ffmpeg: %v", err)
+	}
+	log.Printf("wrote %s", *out)
+}

@@ -6,6 +6,11 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- `go run ./dev/record`: records a demo video of Cherry's UI. It drives
+  the real UI in headless Chromium like an analyst (choose the guest,
+  upload, run, watch the cards arrive, then the process tree, ATT&CK, IOCs
+  and a card's details), with a caption per step, a time-lapse while the
+  run is in progress, and ffmpeg H.264 output.
 - README screenshots from a real Debian guest: `just readme-shots` runs the
   real-VM test with `CHERRY_README_SHOTS` and saves every tab of the live
   session, plus the static analysis of a submitted ELF, to

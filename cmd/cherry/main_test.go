@@ -28,14 +28,14 @@ func lookPathExcept(missing ...string) func(string) (string, error) {
 }
 
 func TestMissingQemuImgIsFatal(t *testing.T) {
-	if _, err := checkRequirements(repoCfg(t), lookPathExcept("qemu-img")); err == nil {
+	if _, err := checkRequirements(repoCfg(t), lookPathExcept("qemu-img"), false); err == nil {
 		t.Fatal("started without qemu-img")
 	}
 }
 
 // vncviewer is only the live window; the Python refused to start without it.
 func TestMissingVNCViewerOnlyWarns(t *testing.T) {
-	w, err := checkRequirements(repoCfg(t), lookPathExcept("vncviewer"))
+	w, err := checkRequirements(repoCfg(t), lookPathExcept("vncviewer"), false)
 	if err != nil {
 		t.Fatalf("vncviewer missing must not be fatal: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestMissingVNCViewerOnlyWarns(t *testing.T) {
 func TestMissingDataFileIsFatal(t *testing.T) {
 	cfg := config.Config{Root: t.TempDir()} // no db/ at all
 	os.MkdirAll(filepath.Join(cfg.Root, "db"), 0o755)
-	if _, err := checkRequirements(cfg, lookPathExcept()); err == nil {
+	if _, err := checkRequirements(cfg, lookPathExcept(), false); err == nil {
 		t.Fatal("started without GeoLite/countries/CSV data")
 	}
 }
@@ -58,7 +58,7 @@ func TestMissingAgentOnlyWarns(t *testing.T) {
 	if err := os.Symlink(filepath.Join(repoCfg(t).Root, "db"), filepath.Join(cfg.Root, "db")); err != nil {
 		t.Fatal(err)
 	}
-	w, err := checkRequirements(cfg, lookPathExcept())
+	w, err := checkRequirements(cfg, lookPathExcept(), false)
 	if err != nil || !strings.Contains(strings.Join(w, "\n"), "just build") {
 		t.Fatalf("warnings %q, err %v", w, err)
 	}
@@ -80,5 +80,12 @@ func TestOfflineVMExplainsEveryActionAndOpensNoGuestPort(t *testing.T) {
 	}
 	if len(o.GuestNets()) != 0 || o.HostIP("win10") != "" {
 		t.Error("offline VM layer must expose no guest network")
+	}
+}
+
+// Remote guests need no QEMU: a cloud lab host without qemu-img starts.
+func TestRemoteHostNeedsNoQEMU(t *testing.T) {
+	if _, err := checkRequirements(repoCfg(t), lookPathExcept("qemu-img", "vncviewer"), true); err != nil {
+		t.Fatalf("remote host refused: %v", err)
 	}
 }

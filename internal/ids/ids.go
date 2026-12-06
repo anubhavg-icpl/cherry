@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anubhavg-icpl/cherry/internal/toolenv"
 	"io"
 	"os"
 	"os/exec"
@@ -111,6 +112,7 @@ func (r Runner) Alerts(ctx context.Context, pcap string) ([]Alert, error) {
 	// -k none: checksums are often wrong on a capture taken on the host
 	// (offloading); a rule must not miss a packet for it.
 	cmd := exec.CommandContext(ctx, r.Exe, "-r", pcap, "-l", logDir, "-S", r.Rules, "-k", "none", "--runmode", "single")
+	cmd.Env = toolenv.Env() // a service has no HOME: yr crashes without one
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("suricata: %v: %s", err, tail(out, 4))
 	}

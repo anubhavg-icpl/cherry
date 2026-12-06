@@ -18,6 +18,10 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- YARA, capa and Suricata get a HOME when Cherry has none (a systemd
+  service): yr 1.25.0 crashed with SIGFPE on a real ruleset without it,
+  so drops were never scanned on a service-run host.
+- A remote-guest host starts without qemu-img/vncviewer.
 - Samples start by themselves, as on any.run: a new "Start the sample
   automatically" option (on by default) makes the guest start the zip's
   file once its baselines are taken, as the logged-in user (a double-click

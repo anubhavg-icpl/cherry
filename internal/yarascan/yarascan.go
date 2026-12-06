@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anubhavg-icpl/cherry/internal/toolenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,7 @@ func Compile(ctx context.Context, exe, dir, out string) (int, error) {
 		return n, err
 	}
 	cmd := exec.CommandContext(ctx, exe, "compile", "--disable-warnings", "--ignore-invalid-rules", "--path-as-namespace", "-o", out, dir)
+	cmd.Env = toolenv.Env() // a service has no HOME: yr crashes without one
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return n, fmt.Errorf("yr compile: %v: %s", err, lastLines(b, 5))
 	}
@@ -82,6 +84,7 @@ func (s Scanner) Scan(ctx context.Context, file string) ([]Match, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.Exe, "scan", "--disable-console-logs", "-o", "ndjson", "-m", "-g",
 		"-a", strconv.Itoa(int(scanTimeout/time.Second)), "-z", strconv.Itoa(maxFileSize), "-C", s.Compiled, file)
+	cmd.Env = toolenv.Env() // a service has no HOME: yr crashes without one
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

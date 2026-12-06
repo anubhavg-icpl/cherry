@@ -67,7 +67,8 @@ func run(root string) error {
 	if err != nil {
 		return err
 	}
-	warnings, err := checkRequirements(cfg, exec.LookPath)
+	_, remote, _ := remoteFromEnv(getenv) // its errors are reported by connectVMs
+	warnings, err := checkRequirements(cfg, exec.LookPath, remote)
 	if err != nil {
 		return err
 	}
@@ -363,11 +364,13 @@ func idsPass(cfg config.Config, store *session.Store) func(context.Context, stri
 	}
 }
 
-func checkRequirements(cfg config.Config, lookPath func(string) (string, error)) (warnings []string, err error) {
-	if _, err := lookPath("qemu-img"); err != nil {
+// checkRequirements: remote (remote guests) skips what only the VM layer
+// needs (qemu-img, vncviewer); found missing on the first cloud lab host.
+func checkRequirements(cfg config.Config, lookPath func(string) (string, error), remote bool) (warnings []string, err error) {
+	if _, err := lookPath("qemu-img"); err != nil && !remote {
 		return nil, fmt.Errorf("missing required command \"qemu-img\" on PATH (install qemu)")
 	}
-	if _, err := lookPath("vncviewer"); err != nil {
+	if _, err := lookPath("vncviewer"); err != nil && !remote {
 		warnings = append(warnings, "vncviewer not on PATH: no live VM window (screenshots still work)")
 	}
 	if _, err := lookPath("dumpcap"); err != nil {

@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/anubhavg-icpl/cherry/internal/toolenv"
 	"io"
 	"os"
 	"os/exec"
@@ -57,6 +58,7 @@ func (r Runner) Analyze(ctx context.Context, path string) ([]Capability, error) 
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Exe, "-j", path)
+	cmd.Env = toolenv.Env() // a service has no HOME: yr crashes without one
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

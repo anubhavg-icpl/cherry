@@ -77,6 +77,9 @@ All notable changes to Cherry. The format follows
 - `sh -c` run by the guest OS itself (cron, anacron, atd, run-parts,
   systemd, acpid) is no longer tagged T1059.004: cron's debian-sa1 job
   tagged every Ubuntu run.
+- rundll32 loading a Windows DLL with no script or URL (svchost's
+  `PcaSvc.dll,PcaPatchSdbTask`) is no longer tagged T1218.011; a DLL from
+  outside the Windows directory, or mshtml/url.dll fed a script or URL, is.
 - A guest can no longer post event types the host writes itself (yara,
   samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
   guest could have forged a YARA match and chosen its own verdict.

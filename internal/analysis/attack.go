@@ -105,6 +105,32 @@ var osShellParents = map[string]bool{
 	"cron": true, "anacron": true, "atd": true, "run-parts": true, "systemd": true, "acpid": true,
 }
 
+// windowsOwnDLL: rundll32 loading a DLL from the Windows directory (or by
+// bare name, which resolves there) with no script or URL in the arguments is
+// Windows running its own tasks: svchost's `rundll32 PcaSvc.dll,
+// PcaPatchSdbTask` tagged T1218.011 on a lab run. The abuse ATT&CK
+// describes is a DLL the attacker supplies, or mshtml/url.dll fed a script
+// or URL, and those still tag. cmd is already lower-case.
+func windowsOwnDLL(cmd string) bool {
+	i := strings.Index(cmd, "rundll32")
+	if i < 0 {
+		return false
+	}
+	rest := strings.TrimLeft(cmd[i+len("rundll32"):], `.exe"' `)
+	if strings.Contains(rest, "javascript:") || strings.Contains(rest, "vbscript:") ||
+		strings.Contains(rest, "http:") || strings.Contains(rest, "https:") || strings.Contains(rest, `\\`) {
+		return false
+	}
+	dll := strings.Trim(strings.SplitN(rest, ",", 2)[0], `"' `)
+	if dll == "" {
+		return false
+	}
+	if !strings.ContainsAny(dll, `\/`) {
+		return true
+	}
+	return strings.HasPrefix(dll, `c:\windows\`) && !strings.Contains(dll, `\temp\`)
+}
+
 var cmdRules = []cmdRule{
 	{regexp.MustCompile(`\bpowershell(\.exe)?\b|\bpwsh\b`), tPowerShell},
 	{regexp.MustCompile(`\s-e(nc(odedcommand)?)?\s+[a-z0-9+/=]{16,}`), tObfusc},
@@ -234,7 +260,7 @@ func tagsFor(kind string, o obj) []Tag {
 		}
 		osJob := osShellParents[strings.ToLower(o.get("ParentProcessName"))]
 		for _, r := range cmdRules {
-			if r.t == tUnixShell && osJob {
+			if r.t == tUnixShell && osJob || r.t == tRundll32 && windowsOwnDLL(cmd) {
 				continue
 			}
 			if m := r.re.FindString(cmd); m != "" {

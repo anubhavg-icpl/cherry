@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/anubhavg-icpl/cherry/internal/session"
+	"github.com/anubhavg-icpl/cherry/internal/staticinfo"
 	geoip2 "github.com/oschwald/geoip2-golang/v2"
 )
 
@@ -235,7 +236,15 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	yara := map[string][]YaraMatch{}
 	var alerts []IDSAlert
 	capa := map[string][]CapaCapability{}
+	static := map[string]staticinfo.Info{}
 	for _, ev := range events {
+		if ev.Type == "static" { // about content, like capa (static.go)
+			var s staticinfo.Info
+			if json.Unmarshal(ev.Data, &s) == nil && validSHA256(s.SHA256) != "" {
+				static[s.SHA256] = s
+			}
+			continue
+		}
 		if ev.Type == "capa" { // about content, not time: never cut by the replay position
 			var c CapaEvent
 			if json.Unmarshal(ev.Data, &c) == nil && c.SHA256 != "" {
@@ -291,11 +300,11 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			}
 			continue
 		}
-		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" { // host-written, handled above
+		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" || ev.Type == "static" { // host-written, handled above
 			continue
 		}
 		// withContent joins what the host holds for this content: the
-		// download, YARA matches, capa capabilities.
+		// download, YARA matches, capa capabilities, static information.
 		withContent := func(c Card, h string) Card {
 			if h == "" {
 				return c
@@ -308,6 +317,9 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			}
 			if cs := capa[h]; len(cs) > 0 {
 				c = withCapa(c, cs)
+			}
+			if s, ok := static[h]; ok {
+				c = withStatic(c, s)
 			}
 			return c
 		}

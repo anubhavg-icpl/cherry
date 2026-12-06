@@ -20,6 +20,11 @@
 //     Each stored file is recorded as a host-written "samplefile" event
 //     {"Path": zip entry name, "SHA256", "Size"} (analysis/samplefile.go),
 //     then handed to Deps.ScanFile (YARA, capa) when its content is new.
+//   - New content that is a PE or ELF also gets a host-written "static"
+//     event (staticinfo.Info: headers, sections, imports, packer hints),
+//     between "samplefile" and the scan. It is computed here, in this
+//     goroutine, in pure Go: the file is at most guestapi.MaxDrop bytes and
+//     staticinfo bounds its own work, so no queue or subprocess is needed.
 package web
 
 import (
@@ -31,6 +36,7 @@ import (
 
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
 	"github.com/anubhavg-icpl/cherry/internal/sample"
+	"github.com/anubhavg-icpl/cherry/internal/staticinfo"
 )
 
 const (
@@ -95,10 +101,36 @@ func (s *Server) stashSample(ctx context.Context, id string, f *os.File, name st
 		if err := s.d.Store.AppendTo(id, "samplefile", b); err != nil {
 			return err
 		}
-		if st.Fresh && s.d.ScanFile != nil {
+		if !st.Fresh {
+			return nil
+		}
+		if err := s.recordStatic(id, st.Path, st.SHA256); err != nil {
+			return err
+		}
+		if s.d.ScanFile != nil {
 			s.d.ScanFile(id, st.Path, st.SHA256) // after "samplefile", so a match never precedes its file
 		}
 		return nil
 	})
 	return err
+}
+
+// recordStatic appends the "static" event for the stored file at path, if
+// it is a PE or ELF. A file it cannot read loses only its static card.
+func (s *Server) recordStatic(id, path, sum string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		s.d.Logf("web: static info of %s: %v", sum, err)
+		return nil
+	}
+	info := staticinfo.Analyze(b)
+	if info == nil {
+		return nil
+	}
+	info.SHA256 = sum
+	data, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	return s.d.Store.AppendTo(id, "static", data)
 }

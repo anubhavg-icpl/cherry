@@ -1,34 +1,97 @@
 # Cherry
 
-Run a suspicious file in a throwaway VM and watch what it does, live, from your browser. On your own machine, with nothing uploaded anywhere.
+Run a suspicious file in a throwaway VM and watch what it does, live, from your browser. On your own machine or your own cloud account, with nothing uploaded to anyone.
 
-Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One Go binary drives a KVM guest through libvirt, decrypts the guest's HTTP(S) with a host-side proxy, records processes, persistence and connections from a guest agent, and shows it all live and as a replayable timeline.
+Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One Go binary drives Windows and Linux guests, decrypts their HTTP(S) with a host-side proxy, records processes, files, persistence, connections and DNS from a guest agent, dumps the sample's memory for YARA, and turns it all into a verdict with MITRE ATT&CK techniques. You see it live and as a replayable timeline.
+
+![Activity: the verdict with its ATT&CK techniques above the process, persistence and file lanes](docs/screenshots/activity.png)
+
+## Tested against real malware
+
+Version 0.1.0 was run against 12 MalwareBazaar samples in an isolated AWS lab. Each sample got a fresh guest: Windows Server 2025 or Ubuntu 24.04, offline with fake internet. Cherry's verdicts are compared with the ANY.RUN verdicts that MalwareBazaar records for the same files.
+
+| Sample | ANY.RUN | Cherry 0.1.0 |
+|---|---|---|
+| AsyncRAT | malicious | **malicious**, family AsyncRAT |
+| Remcos | malicious | **malicious**, family Remcos |
+| Quasar | malicious | **malicious**, family QuasarRAT |
+| AgentTesla | malicious | **malicious**, family AgentTesla |
+| njRAT | malicious | **malicious**, njRAT YARA rule, C2 without a User-Agent |
+| Snake Keylogger | malicious | **malicious**, self-copy and C2 |
+| Vidar | no threats detected | **malicious**: C2 fetched from Steam and Telegram dead drops |
+| XWorm | not analysed | **malicious**: Run key, scheduled task, C2 |
+| Gafgyt (Linux) | not analysed | **malicious**: crontab, shell-profile hooks, C2 |
+| Mirai (Linux) | not analysed | **suspicious**: a first-stage loader beaconing to its C2 |
+| Formbook | no threats detected | none: stays dormant offline |
+| Lumma | not analysed | none: stays dormant offline |
+
+How the two compare:
+
+| | Cherry | ANY.RUN |
+|---|---|---|
+| Of the 8 samples both analysed, called malicious | 7 (88%) | 6 (75%) |
+| Of all 12, called malicious | 9 (75%) | 6 (50%) |
+
+Read these numbers with care:
+- **Different conditions:** Cherry ran offline, while ANY.RUN's verdicts come from its own online runs.
+- **Small sample:** 12 samples with one run each shows a direction, not a benchmark.
 
 ## What it records
 
 | Lane | Source | What you see |
 |---|---|---|
-| Processes | guest agent | every process started, parent, PID, path, command line, as a tree |
-| Persistence | guest agent | Windows: Run/RunOnce, services, Winlogon and other autostart registry values. Linux: cron, systemd units, shell profiles, XDG autostart, `ld.so.preload`, SSH keys, sudoers |
-| Network | guest agent + GeoIP | outbound TCP connections with country, minus Microsoft and local noise |
+| Processes | guest agent (ETW on Windows, the kernel's process connector on Linux) | every process start (and on Linux every fork and rename), with its parent, PID, path and command line, as a tree |
+| Persistence | guest agent | Windows: Run/RunOnce, services, Winlogon and other autostart values. Linux: cron, systemd units, shell profiles, XDG autostart, `ld.so.preload`, SSH keys, sudoers |
+| Files | guest agent | files created, changed or deleted, with SHA-256; dropped files can be downloaded |
+| Memory | guest agent | the sample's process memory, dumped early, on a schedule, when it crashes and at the end, so YARA sees the unpacked payload |
+| Network | guest agent + GeoIP | outbound connections with their country, minus Microsoft and local noise |
 | HTTP(S) | host MITM proxy | method, URL, headers and body of every request, TLS decrypted |
-| Files | guest agent | files created, changed or deleted in the usual drop folders, with SHA-256; dropped files downloadable |
-| DNS | host DNS recorder | every lookup (to any resolver) with its answers, over UDP and TCP |
-| Screen | libvirt | a screenshot every 3 seconds, scrubbable in replay |
+| DNS | host DNS recorder | every lookup, to any resolver, with its answers |
+| Screen | libvirt | the VM's display in the browser, mouse and keyboard included, plus a screenshot every 3 seconds for replay |
 
-Each event can be sent to a local LLM (Ollama) for a second opinion.
+The host analyses what the guest sends:
+- **YARA** scans the submitted file, every dropped file and every memory dump. A rule that names a malware family makes the run malicious and names the family. Optionally add CAPEv2's family rules with `just yara-cape`.
+- **Static information** for PE and ELF files: sections with entropy, imports, imphash, packer hints. The file is read on the host and never run.
+- **capa** describes the capabilities of the dropped executables.
+- **Suricata** checks the packet capture.
+- **ATT&CK rules** explain every tag they set.
+- **The verdict** (none, suspicious or malicious) lists the techniques that produced it.
+- **IOCs:** hashes, public IPs, domains and URLs, one click to copy or defang.
+- **Exports:** HTML report, JSON, PCAP, STIX 2.1 and MISP.
+
+On Windows, a simulated user moves the mouse and clicks the buttons that confirm, so samples that wait for a human (Lumma's mouse check, for one) see one. Each event can also be sent to a local LLM (Ollama) for a second opinion.
+
+## Screenshots
+
+These come from a real Debian 13 guest under QEMU/KVM, recorded by `just readme-shots`. The demo sample is a harmless shell dropper: it writes an XDG autostart entry, appends a line to `.bashrc` and holds a connection to a stand-in C2. The zip also carries an ELF that is never run, so the static analysis has something to read.
+
+| | |
+|---|---|
+| ![Process tree](docs/screenshots/tree.png) **Process tree**: login, shell, the sample's process | ![ATT&CK matrix](docs/screenshots/matrix.png) **ATT&CK**: techniques by tactic, each one opens its events |
+| ![IOCs tab](docs/screenshots/iocs.png) **IOCs**: hashes, IPs, domains, URLs; copy or defang | ![Static information](docs/screenshots/static.png) **Static information** of a submitted ELF, read on the host |
+| ![Screen tab](docs/screenshots/screen.png) **Screen**: the VM's display, live, mouse and keyboard included | ![Run tab](docs/screenshots/run.png) **Run**: guest, run length, network mode, the sample |
 
 ## Guests
 
 | Guest | Status |
 |---|---|
 | Windows 10 / 11 | supported |
-| Linux, deb family (Debian, Ubuntu) | supported (systemd, amd64) |
+| Windows Server 2025 | tested on AWS (remote guests) |
+| Linux, deb family (Debian, Ubuntu) | supported (systemd, amd64); Debian 13 and Ubuntu 24.04 tested |
 | Linux, rpm family (Fedora, Rocky, Alma) | supported (systemd, amd64) |
 
-The host must be Linux with KVM and libvirt.
+The host is Linux. Cherry can drive guests in two ways:
+- **Local:** it manages KVM guests through libvirt, with snapshots and revert.
+- **Remote:** it serves guests that run elsewhere, such as cloud instances on their own subnet. Set `CHERRY_REMOTE_IFACE`, `CHERRY_REMOTE_NET` and `CHERRY_REMOTE_HOST_IP`. There is no revert in this mode, so each run needs a fresh guest. Each session is bound to one guest address.
 
 ## Install
+
+Pre-built binaries are attached to each [release](https://github.com/anubhavg-icpl/cherry/releases):
+- the host, for Linux amd64 and arm64;
+- the Windows and Linux agents;
+- `.deb` and `.rpm` packages of the Linux agent.
+
+Or build from source:
 
 ```sh
 just build                     # ./cherry, bin/cherry-agent.exe and bin/cherry-agent-linux
@@ -36,7 +99,7 @@ sudo ./cherry firewall -install-unit   # isolate the guest network, now and at e
 ./cherry                       # UI on http://127.0.0.1:5006
 ```
 
-Then follow [docs/GETSTARTED.md](docs/GETSTARTED.md) to create the VM, install the guest agent and save a clean snapshot. Day-to-day use is in [docs/USAGE.md](docs/USAGE.md).
+Then follow [docs/GETSTARTED.md](docs/GETSTARTED.md) to create the VM, install the guest agent and save a clean snapshot. Optional tools are covered there too: YARA rules, capa and Suricata. Day-to-day use is in [docs/USAGE.md](docs/USAGE.md).
 
 ## How it fits together
 
@@ -54,34 +117,36 @@ Then follow [docs/GETSTARTED.md](docs/GETSTARTED.md) to create the VM, install t
 
 ## Safety
 
-Malware runs with internet access so it behaves normally. Its traffic leaves through your connection and can reveal your public IP: route the host through a VPN or a dedicated uplink. The guest cannot reach your LAN or the host, apart from the two Cherry ports. A VM is strong isolation, not perfect isolation. Use a machine you can afford to lose.
+There are two network modes:
+- **Offline: fake internet.** Nothing leaves the VM network; Cherry answers every DNS lookup and HTTP(S) request itself and records it. Use it for live malware.
+- **Internet, recorded.** The sample's traffic leaves through your connection and can reveal your public IP. Route the host through a VPN or a dedicated uplink.
+
+The guest cannot reach your LAN or the host, apart from Cherry's ports. A VM is strong isolation, not perfect isolation: use a machine you can afford to lose.
 
 ## Development
 
 ```sh
-just check     # gofmt, vet (host + Windows agent), all tests with -race
-just e2e       # browser-driven UI → API → guest agent → UI test, saves screenshots
-just e2e-vm    # a REAL Debian guest under QEMU/KVM: agent install (command and .deb),
-               # sample typed in through the Screen tab, cards from the guest, URL run
+just check         # gofmt, vet (host + Windows agent), all tests with -race
+just e2e           # browser-driven UI → API → guest agent → UI test, saves screenshots
+just e2e-vm        # a REAL Debian guest under QEMU/KVM: agent install (command and .deb),
+                   # sample typed in through the Screen tab, cards from the guest, URL run
+just readme-shots  # the same real-guest run, saving the README's screenshots to docs/screenshots
 ```
 
-The browser test needs Chromium or Chrome and skips without it. CI runs both on every push.
-Set `CHERRY_E2E_HEADFUL=1` on any browser-driven test (`just e2e`, `just e2e-vm`,
-`just e2e-libvirt`) to watch it in a visible Chromium window.
-`just e2e-vm` needs `qemu-system-x86_64`, a usable `/dev/kvm` and Chromium, but no root,
-libvirt or bridge (QEMU user networking); it downloads a pinned, checksummed Debian cloud
-image (~400 MB) once into `~/.cache/cherry-e2e` and takes a few minutes. Not in CI.
+The browser tests need Chromium or Chrome and skip without it. CI runs `check` and `e2e` on every push.
+Set `CHERRY_E2E_HEADFUL=1` on any browser-driven test to watch it in a visible Chromium window.
 
-`just e2e-libvirt` runs the whole of Cherry for real: the `cherry` binary on the system
-libvirtd, `sudo cherry firewall`, snapshot and revert, and the guest's DNS, HTTP and HTTPS
-captured on their way to the internet. It changes the machine while it runs (a libvirt VM
-and network, the `inet cherry` nftables table) and removes them afterwards. It needs the
-`libvirt` group, passwordless sudo, `xorriso`, internet access, Chromium, Cherry's ports
-free, and no existing `linux-deb_cherry` VM, which it refuses to touch.
+Requirements for the real-guest tests:
+- **`just e2e-vm`:** `qemu-system-x86_64`, a usable `/dev/kvm` and Chromium, but no root, libvirt or bridge (it uses QEMU user networking). It downloads a pinned, checksummed Debian cloud image (~400 MB) once into `~/.cache/cherry-e2e` and takes a few minutes. Not in CI.
+- **`just e2e-libvirt`:** runs the whole of Cherry for real: the `cherry` binary on the system libvirtd, `sudo cherry firewall`, snapshot and revert, and the guest's DNS, HTTP and HTTPS captured on their way to the internet. It changes the machine while it runs (a libvirt VM and network, the `inet cherry` nftables table) and removes them afterwards. It needs:
+  - the `libvirt` group and passwordless sudo;
+  - `xorriso`, internet access and Chromium;
+  - Cherry's ports free;
+  - no existing `linux-deb_cherry` VM, which it refuses to touch.
 
 ## Acknowledgements
 
-Cherry began as a Go rewrite of a Python sandbox by Lyam Zambaz (BSD 3-Clause). Their notice, and the attributions for bundled data (MaxMind GeoLite2, Microsoft public IP ranges), are in [NOTICE](NOTICE).
+Cherry began as a Go rewrite of a Python sandbox by Lyam Zambaz (BSD 3-Clause). Their notice, and the attributions for bundled data (MaxMind GeoLite2, Microsoft public IP ranges), are in [NOTICE](NOTICE). Several of its analysis techniques (memory dumps, family YARA, the simulated user) were inspired by CAPEv2. They are reimplemented here, and no CAPE code is included.
 
 ## License
 

@@ -15,6 +15,11 @@ e2e dir="docs/screenshots/e2e":
 # real agent install, sample run typed through the Screen tab, cards from the
 # guest. Needs qemu-system-x86_64, /dev/kvm and Chromium; no root or libvirt.
 # Downloads a pinned, SHA-512-checked cloud image (~400 MB) once.
+# The README's screenshots, from the same real Debian guest as e2e-vm
+# (internal/e2e/vm_test.go readmeShots): every tab of the live session.
+readme-shots dir="docs/screenshots":
+    CHERRY_VM_E2E=1 CHERRY_README_SHOTS={{dir}} go test -count=1 -timeout 20m -run 'RealLinuxVM' ./internal/e2e/
+
 e2e-vm dir="docs/screenshots/e2e-vm":
     CHERRY_VM_E2E=1 CHERRY_E2E_ARTIFACTS={{dir}} go test -count=1 -timeout 20m -v -run 'RealLinuxVM|RealQEMU' ./internal/e2e/
 

@@ -456,11 +456,18 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 	script := "#!/bin/sh\n" +
 		"mkdir -p \"$HOME/.config/autostart\"\n" +
 		"printf '%s' \"" + desktopEntry + "\" > \"$HOME/.config/autostart/updater.desktop\"\n" +
+		"echo \"$HOME/.cache/updater &\" >> \"$HOME/.bashrc\"\n" +
 		"exec python3 -c 'import socket,time; s=socket.create_connection((\"" + vmC2IP + "\", " + strconv.Itoa(vmC2Port) + ")); time.sleep(600)' \"$1\"\n"
 	var zb bytes.Buffer
 	zw := zip.NewWriter(&zb)
 	w, _ := zw.Create("dropper.sh")
 	w.Write([]byte(script))
+	// A real ELF beside the script, never run: the host's static analysis of
+	// the submitted files gets a binary to read (the agent, built above).
+	if elf, err := os.ReadFile(cfg.AgentLinux()); err == nil {
+		w, _ = zw.Create("updater")
+		w.Write(elf)
+	}
 	zw.Close()
 	var mp bytes.Buffer
 	mw := multipart.NewWriter(&mp)
@@ -533,6 +540,9 @@ func realVMRun(t *testing.T, qemu, browser, img, mode string) {
 		t.Errorf("verdict after autostart persistence: %+v", v.Verdict)
 	}
 	shot("vm-3-done")
+	if mode == "install-command" {
+		readmeShots(t, bctx, os.Getenv("CHERRY_README_SHOTS"))
+	}
 	t.Logf("real guest: %d process, %d autostart, %d file, %d connection cards; verdict %s",
 		len(v.Proc), len(v.Reg), len(v.File), len(v.Net), v.Verdict.Level)
 	must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"linux-deb"}`)))
@@ -577,5 +587,51 @@ func waitForLong(t *testing.T, d time.Duration, what string, ok func() bool, dia
 			t.Fatalf("timed out waiting for %s\n%s", what, diag())
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// readmeShots takes the README's screenshots (docs/screenshots) from this
+// run, so they show a real guest's cards and not mock data: with
+// CHERRY_README_SHOTS=<dir> it opens each tab of the live session and
+// captures the viewport. A tab the UI does not have is skipped. Off by
+// default; failures only log, the run's own assertions already passed.
+func readmeShots(t *testing.T, bctx context.Context, dir string) {
+	if dir == "" {
+		return
+	}
+	os.MkdirAll(dir, 0o755)
+	if err := chromedp.Do(bctx, chromedp.EmulateViewport(1440, 900)); err != nil {
+		t.Logf("readme shots: viewport: %v", err)
+	}
+	for _, tab := range []string{"run", "activity", "tree", "matrix", "iocs", "screen"} {
+		sel := `[data-tab="` + tab + `"]`
+		if n, err := chromedp.Run(bctx, chromedp.Evaluate[int](`document.querySelectorAll('`+sel+`').length`)); err != nil || n == 0 {
+			continue
+		}
+		if err := chromedp.Do(bctx, chromedp.Click(chromedp.CSS(sel)), chromedp.Sleep(3*time.Second)); err != nil {
+			t.Logf("readme shots: open %s: %v", tab, err)
+			continue
+		}
+		buf, err := chromedp.Run(bctx, chromedp.CaptureScreenshot())
+		if err != nil {
+			t.Logf("readme shots: %s: %v", tab, err)
+			continue
+		}
+		os.WriteFile(filepath.Join(dir, tab+".png"), buf, 0o644)
+	}
+	// The static analysis of the zip's ELF lives in its card's Details.
+	open := `(() => { for (const a of document.querySelectorAll("article.card")) {
+	  if (a.querySelector(".meta b")?.textContent === "Submitted file" && a.textContent.includes("updater")) {
+	    a.querySelector(".btns button").click(); return 1 } } return 0 })()`
+	if err := chromedp.Do(bctx, chromedp.Click(chromedp.CSS(`[data-tab="activity"]`)), chromedp.Sleep(2*time.Second)); err == nil {
+		if n, err := chromedp.Run(bctx, chromedp.Evaluate[int](open)); err == nil && n == 1 {
+			time.Sleep(time.Second)
+			if buf, err := chromedp.Run(bctx, chromedp.CaptureScreenshot()); err == nil {
+				os.WriteFile(filepath.Join(dir, "static.png"), buf, 0o644)
+			}
+			chromedp.Do(bctx, chromedp.Click(chromedp.ID("modal-close")))
+		} else {
+			t.Logf("readme shots: no Submitted file card for the ELF (%d, %v)", n, err)
+		}
 	}
 }

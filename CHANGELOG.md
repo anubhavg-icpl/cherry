@@ -6,6 +6,11 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- README screenshots from a real Debian guest: `just readme-shots` runs the
+  real-VM test with `CHERRY_README_SHOTS` and saves every tab of the live
+  session, plus the static analysis of a submitted ELF, to
+  docs/screenshots. The README now covers memory dumps, YARA families,
+  static analysis, IOCs, the verdict, remote guests and the lab results.
 - An IOCs tab in the analyst UI: the sample's, its zip entries' and the
   dropped files' SHA-256 (with file names), and the public IP addresses,
   domains and URLs of the session, each value and each list one click to

@@ -38,7 +38,7 @@ func SystemSources() Sources { return LinuxSources("/") }
 // into the host's own /etc.
 func LinuxSources(fsRoot string) Sources {
 	return Sources{Procs: procfs{"/proc"}, Net: gopsutilNet{}, Reg: persistSource{fsRoot}, TreeRoot: linuxTreeRoot,
-		Execs: procConnector{"/proc"}}
+		Execs: procConnector{"/proc"}, FileWrites: fanotifyWatch{}}
 }
 
 type procfs struct{ root string }

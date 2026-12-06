@@ -261,6 +261,9 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan 
 	})
 	if len(a.cfg.Files) > 0 {
 		fsc := newFileScanner(a.cfg.Files) // per session: the baseline is the session's start
+		if s.FileWrites != nil {
+			a.watchFileWrites(ctx, wg, fsc)
+		}
 		go1(a.cfg.FileEvery, func() {
 			evs := fsc.next()
 			if len(evs) == 0 {
@@ -324,6 +327,53 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan 
 	}
 	go func() { first.Wait(); close(primed) }()
 	return primed
+}
+
+// watchFileWrites runs the kernel's file-write events into fsc (#36):
+// paths are queued (a full queue drops: the scanner still sees what
+// stays), turned into events while the file exists, and posted in
+// batches with their uploads.
+func (a *Agent) watchFileWrites(ctx context.Context, wg *sync.WaitGroup, fsc *fileScanner) {
+	paths := make(chan string, 4096)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		err := a.cfg.Sources.FileWrites.Watch(ctx, a.cfg.Files, func(p string) {
+			if underRoots(p, a.cfg.Files) { // cheap filter before queueing: the mark is filesystem-wide
+				select {
+				case paths <- p:
+				default:
+				}
+			}
+		})
+		if err != nil {
+			a.cfg.Logf("file write events unavailable, scanning only: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(execFlush)
+		defer t.Stop()
+		var batch []FileEvent
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case p := <-paths:
+				if ev, ok := fsc.pushed(p); ok {
+					batch = append(batch, ev)
+					for _, e := range fsc.toUpload([]FileEvent{ev}) {
+						a.upload(ctx, e.Path) // now, before the sample can delete it
+					}
+				}
+			case <-t.C:
+				if len(batch) > 0 {
+					a.post(ctx, "file", batch)
+					batch = nil
+				}
+			}
+		}
+	}()
 }
 
 // execFlush is how often exec events are posted, batched.

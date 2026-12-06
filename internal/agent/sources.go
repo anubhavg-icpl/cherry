@@ -42,6 +42,13 @@ type ProcSource interface{ Processes() ([]Proc, error) }
 type NetSource interface{ Conns() ([]Conn, error) }
 type RegSource interface{ Values() ([]RegValue, error) }
 
+// FileWatch pushes each regular file closed after writing, on the
+// filesystems of roots (filewatch.go); the caller filters by root. An
+// error means "unavailable here": the scanner alone.
+type FileWatch interface {
+	Watch(ctx context.Context, roots []FileRoot, fn func(path string)) error
+}
+
 // ExecSource pushes each process start as it happens (execwatch.go), with
 // its parent as read at that moment (zero Proc if already gone). Watch
 // blocks until ctx ends; an error means "unavailable here: poll only".
@@ -62,4 +69,7 @@ type Sources struct {
 	// Execs, when set, reports processes too short-lived for the poller
 	// (#36); nil = polling only (Windows for now).
 	Execs ExecSource
+	// FileWrites, when set, reports files written between two scans (#36);
+	// nil = the scanner only (Windows for now).
+	FileWrites FileWatch
 }

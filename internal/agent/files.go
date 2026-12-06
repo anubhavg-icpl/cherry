@@ -1,9 +1,9 @@
 // files.go: file activity in the guest (#18), portable (Windows and Linux).
 //
-// A polling scanner, not change notifications: it needs no OS API beyond
-// ReadDir/Stat, behaves the same on both guests and is tested on any OS.
-// The cost is resolution: a file created and deleted between two scans is
-// not seen. Each scan walks FileRoot directories to a depth limit and with a
+// A polling scanner: it needs no OS API beyond ReadDir/Stat, behaves the
+// same on both guests and is tested on any OS. Its cost is resolution: a
+// file created and deleted between two scans is not seen by it. On Linux,
+// fanotify pushes writes in between (filewatch.go, pushed below). Each scan walks FileRoot directories to a depth limit and with a
 // global entry cap, so a sample spraying a million files slows nothing down
 // (the overflow is reported once, as a "truncated" event).
 //
@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,8 +61,10 @@ type fileInfo struct {
 	mod  time.Time
 }
 
-// fileScanner diffs successive scans of its roots. Not safe for concurrent use.
+// fileScanner diffs successive scans of its roots; mu serialises the
+// scanner goroutine and pushed events (#36).
 type fileScanner struct {
+	mu       sync.Mutex
 	roots    []FileRoot
 	prev     map[string]fileInfo
 	capped   bool // the cap was already reported this session
@@ -119,7 +122,9 @@ func skipped(name string, skip []string) bool {
 // next scans and returns the changes since the last call; the first call
 // only records the baseline.
 func (s *fileScanner) next() []FileEvent {
-	cur, capped := s.scan()
+	cur, capped := s.scan() // outside the lock: a walk takes a while
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.prev == nil {
 		s.prev = cur
 		return nil
@@ -182,6 +187,36 @@ func hashFile(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// pushed turns one written file (fanotify) into an event, at once, while
+// it still exists. False: before the baseline, outside the roots, not a
+// regular file, gone, or unchanged since the scanner or a push saw it.
+// Recording it in prev is what keeps the next scan from repeating it and
+// makes a later deletion show as "deleted".
+func (s *fileScanner) pushed(p string) (FileEvent, bool) {
+	if !underRoots(p, s.roots) {
+		return FileEvent{}, false
+	}
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return FileEvent{}, false
+	}
+	fi := fileInfo{st.Size(), st.ModTime()}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prev == nil {
+		return FileEvent{}, false
+	}
+	action := "created"
+	if old, seen := s.prev[p]; seen {
+		if old.size == fi.size && old.mod.Equal(fi.mod) {
+			return FileEvent{}, false
+		}
+		action = "modified"
+	}
+	s.prev[p] = fi
+	return describe(action, p, fi), true
+}
+
 // sortEvents orders by path so posts are deterministic (map order is not).
 func sortEvents(evs []FileEvent) {
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].Path < evs[j].Path })
@@ -190,6 +225,8 @@ func sortEvents(evs []FileEvent) {
 // toUpload picks the events whose bytes should go to the host: created or
 // modified, hashed, small enough, and that content not sent yet.
 func (s *fileScanner) toUpload(evs []FileEvent) []FileEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []FileEvent
 	for _, e := range evs {
 		if (e.Action == "created" || e.Action == "modified") && e.SHA256 != "" && e.Size <= dropMax && !s.uploaded[e.SHA256] {

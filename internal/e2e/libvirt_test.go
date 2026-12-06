@@ -409,7 +409,10 @@ subprocess.Popen([pglog_path], start_new_session=True)
 	// #36: twenty processes that each live a millisecond or so, far below
 	// the agent's 2 s poll: only the kernel's exec events can report them.
 	script := "#!/bin/sh\ncd \"$HOME\"\n" + atomics + "cp \"$(command -v hostname)\" /tmp/cherry-stage2\n" +
-		"for i in $(seq 20); do sh -c : cherry-flash-$i; done\n" + "mkdir -p \"$HOME/.config/autostart\"\n" +
+		"for i in $(seq 20); do sh -c : cherry-flash-$i; done\n" +
+		// #36: written and deleted at once, far inside the 5 s file scan:
+		// only the kernel's close-write event (fanotify) can catch it.
+		"printf 'cherry ghost payload' > /tmp/cherry-ghost; rm -f /tmp/cherry-ghost\n" + "mkdir -p \"$HOME/.config/autostart\"\n" +
 		"printf '%s' \"" + desktopEntry + "\" > \"$HOME/.config/autostart/updater.desktop\"\n" +
 		"exec python3 - \"$1\" <<'EOF'\n" + py + "EOF\n"
 	var zb bytes.Buffer
@@ -498,6 +501,9 @@ subprocess.Popen([pglog_path], start_new_session=True)
 			return has(v.File, func(c analysis.Card) bool {
 				return strings.HasSuffix(field(c, "Path"), "/sysmon.py") && len(c.Yara) > 0 && c.Yara[0].Rule == "TeamPCP_Sysmon_Dropper"
 			}) != nil && strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA TeamPCP_Sysmon_Dropper")
+		},
+		"file written and deleted at once (fanotify)": func() bool {
+			return has(v.File, func(c analysis.Card) bool { return field(c, "Path") == "/tmp/cherry-ghost" && c.Download != "" }) != nil
 		},
 		"short-lived processes (exec events)": func() bool {
 			return has(v.Proc, func(c analysis.Card) bool { return strings.Contains(field(c, "Command line"), "cherry-flash-") }) != nil

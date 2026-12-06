@@ -5,6 +5,8 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 - docs/REMOTE-GUESTS.md: running Cherry with cloud guests (remote-guest
   mode): the network layout and isolation rules the AWS lab used, the
@@ -20,6 +22,10 @@ All notable changes to Cherry. The format follows
   upload, run, watch the cards arrive, then the process tree, ATT&CK, IOCs
   and a card's details), with a caption per step, a time-lapse while the
   run is in progress, and ffmpeg H.264 output.
+- README "Known limitations" section: no Windows desktop view for cloud
+  guests (#40), dormant-offline samples (#38), no configuration extraction
+  (#39), packer detection unverified on real files (#42), Linux loaders
+  unnamed (#43), no macOS guests.
 - README screenshots from a real Debian guest: `just readme-shots` runs the
   real-VM test with `CHERRY_README_SHOTS` and saves every tab of the live
   session, plus the static analysis of a submitted ELF, to

@@ -96,6 +96,15 @@ The host is Linux. Cherry can drive guests in two ways:
 - **Local:** it manages KVM guests through libvirt, with snapshots and revert.
 - **Remote:** it serves guests that run elsewhere, such as cloud instances on their own subnet. Set `CHERRY_REMOTE_IFACE`, `CHERRY_REMOTE_NET` and `CHERRY_REMOTE_HOST_IP`; the setup is in [docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md). There is no revert in this mode, so each run needs a fresh guest. Each session is bound to one guest address.
 
+## Known limitations
+
+- **No Windows desktop view for cloud guests.** With remote guests (cloud instances), Cherry gets no screen: the Screen tab and the replay screenshots stay empty, so you see the analysis but not the Windows desktop. Local libvirt guests have both. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40))
+- **Some samples stay dormant offline** (Lumma and Formbook in the lab). They likely need their live C2 before they act; "Internet, recorded" runs are not evaluated yet. ([#38](https://github.com/anubhavg-icpl/cherry/issues/38))
+- **No malware configuration extraction yet.** Families are named, but their C2 addresses and keys are not parsed out of the memory dumps. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
+- **Packer detection is untested on real packed files.** ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))
+- **Linux loaders get no family name.** First-stage loaders such as the Mirai and Gafgyt samples don't match the full-bot rules. ([#43](https://github.com/anubhavg-icpl/cherry/issues/43))
+- **No macOS guests.** Apple's license allows macOS VMs only on Apple hardware.
+
 ## Install
 
 Pre-built binaries are attached to each [release](https://github.com/anubhavg-icpl/cherry/releases):

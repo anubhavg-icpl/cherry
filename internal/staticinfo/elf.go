@@ -41,7 +41,7 @@ func analyzeELF(b []byte) *Info {
 	}
 
 	sb := newSectionBytes(b)
-	firstData := uint64(upxMagicWindow)
+	firstData := uint64(upxELFWindow)
 	add := func(s Section) {
 		info.Sections = append(info.Sections, s)
 		if h := highEntropyHint(s); h != "" {
@@ -84,7 +84,7 @@ func analyzeELF(b []byte) *Info {
 			})
 		}
 	}
-	if hasUPXMagic(b, firstData) {
+	if hasUPXMagic(b, 0, firstData) {
 		info.Packer = append(info.Packer, `"UPX!" header magic`)
 	}
 	return info

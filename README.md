@@ -101,7 +101,7 @@ The host is Linux. Cherry can drive guests in two ways:
 - **No Windows desktop view for cloud guests.** With remote guests (cloud instances), Cherry gets no screen: the Screen tab and the replay screenshots stay empty, so you see the analysis but not the Windows desktop. Local libvirt guests have both. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40); an interactive Windows and Linux desktop for cloud guests is planned in [#44](https://github.com/anubhavg-icpl/cherry/issues/44).)
 - **Some samples stay dormant offline** (Lumma and Formbook in the lab). They likely need their live C2 before they act; "Internet, recorded" runs are not evaluated yet. ([#38](https://github.com/anubhavg-icpl/cherry/issues/38))
 - **No malware configuration extraction yet.** Families are named, but their C2 addresses and keys are not parsed out of the memory dumps. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
-- **Packer detection is untested on real packed files.** ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))
+- **Packer detection is checked on real files for UPX only.** UPX-packed PE and ELF files are tested; MPRESS and the other packers (ASPack, Petite, PECompact, NsPack, VMProtect, Themida) are matched by section name and were never tried on a real packed file. ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))
 - **Linux loaders get no family name.** First-stage loaders such as the Mirai and Gafgyt samples don't match the full-bot rules. ([#43](https://github.com/anubhavg-icpl/cherry/issues/43))
 - **No macOS guests.** Apple's license allows macOS VMs only on Apple hardware.
 

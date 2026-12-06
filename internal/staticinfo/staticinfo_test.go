@@ -2,9 +2,14 @@ package staticinfo
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"maps"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -105,12 +110,57 @@ func TestImphashMatchesPefileIncludingWinsockOrdinals(t *testing.T) {
 	}
 }
 
-// pefile names oleaut32 ordinals from a ~400-entry table Cherry does not
-// carry; guessing "ord<N>" would publish an imphash no other tool computes.
-func TestOleaut32OrdinalImportsGetNoImphashRatherThanAWrongOne(t *testing.T) {
-	info := Analyze(minimalPE([]imp{{"OLEAUT32.dll", []any{uint16(2)}}}))
-	if info == nil || info.PE.Imphash != "" || !strings.Contains(info.PE.ImphashNote, "oleaut32") {
-		t.Fatalf("%+v", info.PE)
+// oleaut32 ordinals are named from pefile's frozen imphash table, not from
+// the larger table pefile shows names from: 144 is "DllCanUnloadNow" in the
+// first and "BSTR_UserFree64" in the second, and 302 is only in the second,
+// so here it stays "ord302". The expected value is what pefile (commits
+// a8561136, 4b55a8b5 and f99b40be) and YARA-X 1.25's pe.imphash() return for
+// a PE built by minimalPE with exactly these imports; pefile 2024.8.26, which
+// still hashed with the other table, returns fff6e6ca7dbf4cfad846057baacad26c.
+// "oleaut32" without ".dll" is not in pefile's table either, so its ordinal 2
+// stays "ord2".
+func TestImphashMatchesPefileForOleaut32OrdinalImports(t *testing.T) {
+	b := minimalPE([]imp{
+		{"KERNEL32.dll", []any{"ExitProcess"}},
+		{"OLEAUT32.dll", []any{uint16(2), uint16(6), uint16(9), uint16(144), uint16(302), uint16(443), uint16(9999)}},
+		{"oleaut32", []any{uint16(2)}},
+	})
+	info := Analyze(b)
+	if info == nil || info.PE == nil {
+		t.Fatal("minimal PE not parsed")
+	}
+	if got, want := info.PE.Imphash, "dbd240447a1ed1b84b1ac95e81ab098e"; got != want {
+		t.Fatalf("imphash %q (%s), want pefile's %q", got, info.PE.ImphashNote, want)
+	}
+	want := "SysAllocString,SysFreeString,VariantClear,DllCanUnloadNow,ord302,UnRegisterTypeLibForUser,ord9999"
+	if got := strings.Join(info.PE.Imports[1].Funcs, ","); got != want {
+		t.Fatalf("oleaut32 imports shown as %s, want %s", got, want)
+	}
+}
+
+// The imphash ordinal tables are copied data that must not drift. Each
+// digest is the sha256 of "<ordinal>=<name>\n" lines in ascending ordinal
+// order, computed from the ord_names dict of pefile's ordlookup/imphash_<dll>.py
+// (commit a8561136, unchanged at f99b40be) with Python's ast.literal_eval. One
+// changed, dropped or added entry fails it, including entries no imphash test
+// uses.
+func TestImphashOrdinalTablesAreTheFrozenPefileTables(t *testing.T) {
+	for _, tc := range []struct {
+		file    string
+		table   map[uint16]string
+		entries int
+		sha256  string
+	}{
+		{"imphash_ws2_32.py", ws2_32Ordinals, 117, "a71736c0f82c621074bbeb28c567a980ca435624f5ca736264106581e8eef50f"},
+		{"imphash_oleaut32.py", oleaut32Ordinals, 398, "dab218866ee4964a0f3d14455c931860f16511a484a1a2d9c3916da54c636a14"},
+	} {
+		h := sha256.New()
+		for _, ord := range slices.Sorted(maps.Keys(tc.table)) {
+			fmt.Fprintf(h, "%d=%s\n", ord, tc.table[ord])
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); len(tc.table) != tc.entries || got != tc.sha256 {
+			t.Errorf("%s: %d entries, sha256 %s; pefile's has %d, %s", tc.file, len(tc.table), got, tc.entries, tc.sha256)
+		}
 	}
 }
 

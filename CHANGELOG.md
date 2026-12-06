@@ -5,6 +5,29 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+### Added
+- imphash for PE files that import oleaut32.dll by ordinal; they showed
+  none. The ordinals are named from pefile's frozen imphash table
+  (`internal/staticinfo/ordinals_oleaut32.go`, MIT, notice in NOTICE). On the
+  one file checked, the hash equals what pefile's current source and YARA-X
+  1.25 return; pefile's 2024.8.26 release, which predates that table, gives
+  a different one. A test pins every entry of the table.
+- Real UPX 5.3.1 output in the tests: a packed 32-bit PE, a packed 64-bit PE
+  (with its unpacked original as the control) and a packed ELF, each a few
+  KiB, in `internal/staticinfo/testdata` with a README on how they were made.
+  No MPRESS file was available, so MPRESS stays untested (#42).
+
+### Fixed
+- A UPX-packed 64-bit PE was not flagged by its "UPX!" header unless its
+  section names still said UPX: UPX writes the header five bytes past the
+  end of the PE headers there, and the search stopped at the headers' end.
+  It now looks where UPX's own unpacker does (from 64 bytes before the first
+  section's data, 1 KiB), so renamed sections no longer hide it (#42).
+- A UPX-packed PE built with a symbol table (an unstripped C build, any Go
+  program) got no static information at all. UPX copies the symbol table
+  pointer from the file it packs, so it points past the end of the smaller
+  packed file, and the PE parser refused the whole file (#42).
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

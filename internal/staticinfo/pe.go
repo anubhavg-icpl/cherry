@@ -13,6 +13,7 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -25,17 +26,6 @@ var packerSections = map[string]string{
 	".petite": "Petite", "pec2": "PECompact",
 	".nsp0": "NsPack", ".nsp1": "NsPack", ".nsp2": "NsPack",
 	".vmp0": "VMProtect", ".vmp1": "VMProtect", ".themida": "Themida",
-}
-
-// upxMagicWindow: UPX writes its "UPX!" header in the space before the
-// first section's data (PE header padding, or right after the ELF program
-// headers). Searching only there keeps a program that merely mentions the
-// string (Cherry's own test binary does) from looking packed.
-const upxMagicWindow = 4096
-
-func hasUPXMagic(b []byte, end uint64) bool {
-	end = min(end, upxMagicWindow, uint64(len(b)))
-	return bytes.Contains(b[:end], []byte("UPX!"))
 }
 
 type peImage struct {
@@ -84,8 +74,63 @@ func (p *peImage) cstring(rva uint64) string {
 	return string(rest[:i])
 }
 
-func analyzePE(b []byte) *Info {
+// coffSymbolOffset is the file offset of the COFF header's
+// PointerToSymbolTable (4 bytes; NumberOfSymbols follows), found through the
+// DOS header's e_lfanew; false when the file is too short to hold them.
+func coffSymbolOffset(b []byte) (int64, bool) {
+	if len(b) < 0x40 {
+		return 0, false
+	}
+	// "PE\0\0", then Machine, NumberOfSections and TimeDateStamp: 4 + 8 bytes.
+	off := int64(binary.LittleEndian.Uint32(b[0x3c:])) + 4 + 8
+	return off, off+8 <= int64(len(b))
+}
+
+// noSymbols serves b with the COFF header's PointerToSymbolTable and
+// NumberOfSymbols (8 bytes at sym) read as zero.
+type noSymbols struct {
+	b   []byte
+	sym int64
+}
+
+func (r noSymbols) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(r.b)) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b[off:])
+	for i := max(off, r.sym); i < min(off+int64(n), r.sym+8); i++ {
+		p[i-off] = 0
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// parsePE is debug/pe over b. debug/pe reads the COFF symbol and string table
+// from the header's PointerToSymbolTable and refuses the whole file when that
+// points outside it, and UPX copies the field from the file it packs: every
+// UPX-packed PE built with symbols (an unstripped gcc/mingw build, any Go
+// PE) dangles, because the packed file is smaller. Cherry never reads
+// symbols, so on failure it parses again with both fields zeroed (overlay()
+// then sees no symbol table either, which for a dangling pointer is what it
+// would have concluded anyway). Not done up front: without the string table
+// the "/N" long section names of a normal unstripped PE cannot be resolved,
+// and the parse would fail.
+func parsePE(b []byte) (*pe.File, error) {
 	f, err := pe.NewFile(bytes.NewReader(b))
+	if err == nil {
+		return f, nil
+	}
+	off, ok := coffSymbolOffset(b)
+	if !ok {
+		return nil, err
+	}
+	return pe.NewFile(noSymbols{b, off})
+}
+
+func analyzePE(b []byte) *Info {
+	f, err := parsePE(b)
 	if err != nil {
 		return nil
 	}
@@ -147,8 +192,11 @@ func analyzePE(b []byte) *Info {
 			info.Packer = append(info.Packer, h)
 		}
 	}
-	if hasUPXMagic(b, min(p.headers, firstData)) {
-		info.Packer = append(info.Packer, `"UPX!" header magic`)
+	if firstData < uint64(len(b)) { // the window is anchored on a section's raw data
+		from := firstData - min(firstData, upxPEBefore)
+		if hasUPXMagic(b, from, from+upxPEWindow) {
+			info.Packer = append(info.Packer, `"UPX!" header magic`)
+		}
 	}
 
 	d := dir(pe.IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR)
@@ -173,12 +221,11 @@ func analyzePE(b []byte) *Info {
 // f99b40be): for each import in file order, "<dll>.<func>" lower-cased,
 // where <dll> loses a final ".dll", ".ocx" or ".sys", joined with "," and
 // MD5'd. An import by ordinal is named through pefile's frozen imphash
-// tables: ws2_32.dll and wsock32.dll via ws2_32Ordinals; any other DLL as
-// "ord<N>", exactly like pefile. pefile also has a table for oleaut32.dll,
-// which Cherry does not carry: a file importing oleaut32 by ordinal gets
-// no imphash (ImphashNote says so) rather than a wrong one. Imports whose
-// name cannot be read are skipped, and a walk cut by maxImportDLLs or
-// maxImportSymbols gets no imphash either.
+// tables: ws2_32.dll and wsock32.dll via ws2_32Ordinals, oleaut32.dll via
+// oleaut32Ordinals, each matched on the whole lower-cased DLL name; any
+// other DLL, or an ordinal its table lacks, is "ord<N>", exactly like
+// pefile. Imports whose name cannot be read are skipped, and a walk cut by
+// maxImportDLLs or maxImportSymbols gets no imphash.
 func (p *peImage) imports(x *PE, rva uint64, pe64 bool) {
 	if rva == 0 {
 		x.ImphashNote = "no import directory"
@@ -242,9 +289,7 @@ outer:
 				case "ws2_32.dll", "wsock32.dll":
 					fn = ws2_32Ordinals[ord]
 				case "oleaut32.dll":
-					if cut == "" {
-						cut = "oleaut32.dll is imported by ordinal (pefile names those from a table Cherry does not carry)"
-					}
+					fn = oleaut32Ordinals[ord]
 				}
 				if fn == "" {
 					fn = "ord" + strconv.Itoa(int(ord))

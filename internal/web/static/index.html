@@ -12,9 +12,10 @@
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|file|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
-  #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
+  #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err
+  #iocs #ioc-defang #ioc-copy-all #c-iocs), .card, .card .tags .tag, #iocs .ioc[data-ioc=files|ips|domains|urls] li .v,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
-  [data-tab=run|activity|tree|matrix|screen] are driven by browser_test.go.
+  [data-tab=run|activity|tree|matrix|iocs|screen] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
   "sample" or "url" (the server streams).
 
@@ -182,6 +183,18 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 .tree .pid { font-size:12.5px; color:var(--mute); background:var(--sunk); border-radius:4px; padding:0 6px; }
 .tree .cli { color:var(--mute); flex-basis:100%; overflow-wrap:anywhere; }
 
+/* === IOCs TAB: export.Collect's values, one copyable list per kind === */
+.ioc-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-bottom:10px; }
+.ioc-bar label { display:flex; align-items:center; gap:6px; font-size:14px; }
+.iocs { display:grid; gap:12px; max-width:1100px; }
+.ioc { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); }
+.ioc header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line); }
+.ioc h2 { font-size:15px; margin:0; } .ioc header .n { color:var(--mute); font-size:13px; } .ioc header button { margin-left:auto; }
+.ioc ul { list-style:none; margin:0; padding:4px 0; }
+.ioc li { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; padding:4px 12px; }
+.ioc li .v { font:13px var(--mono); overflow-wrap:anywhere; flex:1 1 30ch; }
+.ioc li .what { color:var(--mute); font-size:13px; overflow-wrap:anywhere; }
+
 /* === DIALOG === */
 #modal { position:fixed; inset:0; background:rgb(10 14 13 / .55); display:none; align-items:center; justify-content:center; z-index:10; padding:16px; }
 .dlg { background:var(--panel); color:var(--ink); border-radius:10px; width:min(760px,100%); max-height:86vh; display:flex; flex-direction:column; box-shadow:0 18px 50px rgb(0 0 0 / .3); }
@@ -227,6 +240,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <button role="tab" id="t-activity" data-tab="activity" aria-controls="tab-activity" aria-selected="false" tabindex="-1">Activity <span class="count" id="c-all">0</span></button>
   <button role="tab" id="t-tree" data-tab="tree" aria-controls="tab-tree" aria-selected="false" tabindex="-1">Process tree</button>
   <button role="tab" id="t-matrix" data-tab="matrix" aria-controls="tab-matrix" aria-selected="false" tabindex="-1">ATT&amp;CK <span class="count" id="c-matrix">0</span></button>
+  <button role="tab" id="t-iocs" data-tab="iocs" aria-controls="tab-iocs" aria-selected="false" tabindex="-1">IOCs <span class="count" id="c-iocs">0</span></button>
   <button role="tab" id="t-screen" data-tab="screen" aria-controls="tab-screen" aria-selected="false" tabindex="-1">Screen</button>
 </nav>
 <main>
@@ -346,6 +360,15 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
     <p class="hint" id="matrix-hint">MITRE ATT&amp;CK techniques this session showed, by tactic. Click one to see the events behind it.</p>
     <div class="matrix" id="matrix"></div>
     <p class="hint">ATT&amp;CK&reg; &copy; The MITRE Corporation, reproduced under its licence.</p>
+  </section>
+  <section role="tabpanel" id="tab-iocs" aria-labelledby="t-iocs" hidden>
+    <div class="ioc-bar">
+      <label><input type="checkbox" id="ioc-defang"> Defang (hxxp://, [.]) for pasting into tickets</label>
+      <button class="btn small" id="ioc-copy-all" disabled>Copy all</button>
+      <span class="hint" id="ioc-said" role="status"></span>
+    </div>
+    <p class="hint">The same indicators as the STIX and MISP exports: public addresses only; the sandbox's own network and local names are left out.</p>
+    <div class="iocs" id="iocs"></div>
   </section>
   <section role="tabpanel" id="tab-screen" aria-labelledby="t-screen" hidden>
     <div class="screen-bar">
@@ -785,8 +808,73 @@ async function loadView(id, at) {
   if (sig === lastSig) return;       // skip re-render (and scroll reset) when nothing changed
   lastSig = sig;
   renderView(v);
+  loadIOCs(id, at);
 }
-function clearView() { lastSig = ""; renderView({}); }
+function clearView() { lastSig = ""; renderView({}); iocSeq++; renderIOCs(null); }
+
+// === IOCs TAB ===
+// The list comes from /iocs (export.Collect, like STIX/MISP), never from the
+// view here, so the tab cannot disagree with the exports; it is refetched
+// whenever the view changes. Defanged forms come from the server too.
+let iocData = null, iocSeq = 0;
+async function loadIOCs(id, at) {
+  const seq = ++iocSeq; // a slow reply for an older view must not overwrite a newer one
+  let d = {}, err = "";
+  try {
+    const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/iocs" + (at == null ? "" : "?at=" + encodeURIComponent(at)));
+    // 404 = no events recorded yet (a run that just started): the empty state, not an error.
+    if (res.ok) d = await res.json();
+    else if (res.status !== 404) err = ((await res.json().catch(() => null)) || {}).error || res.status + " " + res.statusText;
+  } catch (e) { err = e.message; }
+  if (seq !== iocSeq) return;
+  $("ioc-said").textContent = err ? "Could not load IOCs: " + err : "";
+  if (!err) renderIOCs(d);
+}
+const IOC_KINDS = [["files", "File hashes (SHA-256)"], ["ips", "IP addresses"], ["domains", "Domains"], ["urls", "URLs"]];
+function iocLines(d, k) {
+  const def = $("ioc-defang").checked;
+  return (d[k] || []).map(x => k === "files" ? x.sha256 : def ? x.defanged : x.value);
+}
+async function copyText(text, what) {
+  const said = $("ioc-said");
+  try { await navigator.clipboard.writeText(text); said.textContent = "Copied " + what + "."; }
+  catch (_) { said.textContent = "Copy failed: select the text instead."; }
+}
+function renderIOCs(d) {
+  iocData = d;
+  const box = $("iocs"); box.replaceChildren();
+  const total = d ? IOC_KINDS.reduce((n, [k]) => n + (d[k] || []).length, 0) : 0;
+  $("c-iocs").textContent = total;
+  $("ioc-copy-all").disabled = !total;
+  if (!d) { box.appendChild(el("p", "empty", "Run a sample, or pick a recorded session, to see its indicators.")); return; }
+  if (!total) { box.appendChild(el("p", "empty", "No IOCs yet: no hashed files, and no public IP addresses, domains or URLs.")); return; }
+  for (const [k, name] of IOC_KINDS) {
+    const items = d[k] || [];
+    if (!items.length) continue;
+    const sec = el("section", "ioc"); sec.dataset.ioc = k;
+    const head = el("header"), copy = el("button", "btn small", "Copy");
+    copy.setAttribute("aria-label", "Copy all " + name.toLowerCase());
+    copy.onclick = () => copyText(iocLines(d, k).join("\n"), name.toLowerCase());
+    head.append(el("h2", null, name), el("span", "n", String(items.length)), copy);
+    const ul = el("ul"), lines = iocLines(d, k);
+    items.forEach((x, i) => {
+      const li = el("li");
+      li.appendChild(el("span", "v", lines[i]));
+      if (k === "files") li.appendChild(el("span", "what", (x.name || "unnamed") + (x.dropped ? " (dropped)" : x.from_sample_file ? " (in the sample)" : " (sample)")));
+      const b = el("button", "btn small", "Copy");
+      b.setAttribute("aria-label", "Copy " + lines[i]);
+      b.onclick = () => copyText(lines[i], lines[i]);
+      li.appendChild(b); ul.appendChild(li);
+    });
+    sec.append(head, ul); box.appendChild(sec);
+  }
+}
+$("ioc-defang").onchange = () => { if (iocData) renderIOCs(iocData); };
+$("ioc-copy-all").onclick = () => {
+  if (!iocData) return;
+  const parts = IOC_KINDS.filter(([k]) => (iocData[k] || []).length).map(([k, name]) => "# " + name + "\n" + iocLines(iocData, k).join("\n"));
+  copyText(parts.join("\n\n") + "\n", "every IOC");
+};
 
 const LANES = [
   ["proc", "No processes started yet."], ["reg", "No registry values set yet."],

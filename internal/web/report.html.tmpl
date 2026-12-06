@@ -8,7 +8,7 @@
 <title>Cherry report {{.Session}}</title>
 <style>
 body { font:15px/1.5 system-ui, sans-serif; color:#1d1a1b; background:#fff; margin:0 auto; max-width:1100px; padding:24px; }
-h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:18px; margin:28px 0 8px; border-bottom:1px solid #ddd; padding-bottom:4px; }
+h1 { font-size:22px; margin:0 0 4px; } h3 { font-size:15px; margin:16px 0 4px; } h2 { font-size:18px; margin:28px 0 8px; border-bottom:1px solid #ddd; padding-bottom:4px; }
 .meta { color:#666; font-size:13px; }
 .verdict { border:1px solid #ddd; border-left:6px solid #1f6b43; border-radius:6px; padding:10px 14px; margin-top:16px; }
 .verdict.suspicious { border-left-color:#8c5a0b; } .verdict.malicious { border-left-color:#a3183a; }
@@ -52,6 +52,19 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 {{range .Files}}<tr><td>{{.Name}}</td><td>{{.Size}}{{if .Truncated}}+ (hashed first part only){{end}}</td><td class="mono">{{.SHA256}}</td><td class="mono">{{.MD5}}</td></tr>{{end}}
 </table>{{end}}
 {{end}}{{else}}<p class="none">No sample hashes were recorded for this session.</p>{{end}}
+
+<h2>Indicators of compromise</h2>
+<p class="meta">Defanged (hxxp, [.]) so they stay inert when pasted or mailed. Public addresses only; the sandbox's own network and local names are left out. The same values as the STIX and MISP exports.</p>
+{{with .IOCs}}{{if or .Files .IPs .Domains .URLs}}
+{{if .Files}}<h3>File hashes (SHA-256)</h3>
+<table>{{range .Files}}<tr><td class="mono">{{.SHA256}}</td><td>{{.Name}}{{if .Dropped}} (dropped){{else if .FromSampleFile}} (in the sample){{else}} (sample){{end}}</td></tr>{{end}}</table>{{end}}
+{{if .IPs}}<h3>IP addresses</h3>
+<table>{{range .IPs}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
+{{if .Domains}}<h3>Domains</h3>
+<table>{{range .Domains}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
+{{if .URLs}}<h3>URLs</h3>
+<table>{{range .URLs}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
+{{else}}<p class="none">No indicators: no hashed files and no public addresses, domains or URLs.</p>{{end}}{{end}}
 
 {{range .Lanes}}
 <h2>{{.Name}} ({{len .Cards}})</h2>

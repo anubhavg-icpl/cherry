@@ -17,6 +17,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -436,6 +438,25 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	if rres.StatusCode != 200 || !strings.Contains(string(rep), hash) || !strings.Contains(string(rep), "T1547.001") ||
 		strings.Contains(string(rep), "<img src=x") {
 		t.Fatalf("HTML report from the UI link (%s): %d\n%s", href, rres.StatusCode, rep)
+	}
+
+	// Step 4d: the IOCs tab lists the sample's and the drop's SHA-256 (from
+	// /iocs = export.Collect), each with a copy button.
+	dropSum := sha256.Sum256([]byte("MZ dropped payload"))
+	dropHash := hex.EncodeToString(dropSum[:])
+	if err := chromedp.Do(bctx,
+		tab("iocs"),
+		waitJS(`(() => { const v = [...document.querySelectorAll('#iocs .ioc[data-ioc=files] li .v')].map(e => e.textContent);
+			return v.includes("`+hash+`") && v.includes("`+dropHash+`"); })()`),
+		waitJS(`!document.getElementById("ioc-copy-all").disabled && document.getElementById("c-iocs").textContent !== "0"`),
+		shot("2c-iocs"),
+		// The fake guest's connection to 8.8.8.8 is the one public address.
+		chromedp.Click(chromedp.ID("ioc-defang")),
+		waitJS(`[...document.querySelectorAll('#iocs .ioc[data-ioc=ips] li .v')].map(e => e.textContent).join() === "8[.]8[.]8[.]8"`),
+		chromedp.Click(chromedp.ID("ioc-defang")),
+		tab("activity"),
+	); err != nil {
+		t.Fatalf("IOCs tab: %v (iocs %q)", err, text("iocs"))
 	}
 
 	// Step 5: process tree tab shows the sample under explorer.

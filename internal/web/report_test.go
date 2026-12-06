@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/export"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 )
 
@@ -148,6 +150,88 @@ func TestSTIXAndMISPExportsDownload(t *testing.T) {
 			if !strings.Contains(rec.Body.String(), w) {
 				t.Errorf("%s lacks %s", format, w)
 			}
+		}
+	}
+}
+
+// iocEnv: a session whose view holds one IOC of each network kind next to
+// a private address that must never be listed.
+func iocEnv(t *testing.T) (*env, string) {
+	t.Helper()
+	e, id, _ := reportEnv(t)
+	kv := func(k, v string) []analysis.KV { return []analysis.KV{{Key: k, Value: v}} }
+	b := e.srv.d.Builder.(viewBuilder)
+	b.v.Net = []analysis.Card{{Detail: kv("Remote address", "93.184.215.14")}, {Detail: kv("Remote address", "192.168.122.7")}}
+	b.v.DNS = []analysis.Card{{Detail: kv("Name", "c2.evil.example")}}
+	b.v.HTTP = []analysis.Card{{Detail: kv("URL", "http://c2.evil.example/gate.php?id=1")}}
+	e.srv.d.Builder = b
+	return e, id
+}
+
+// The IOCs tab must list exactly what the STIX/MISP exports carry: a
+// second extraction in the endpoint would drift (e.g. let the sandbox's
+// own private addresses through).
+func TestIOCEndpointListsWhatTheExportsDoAndNoPrivateAddress(t *testing.T) {
+	e, id := iocEnv(t)
+	rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/iocs", nil))
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("iocs: %d %s", rec.Code, rec.Body)
+	}
+	var got IOCList
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := e.st.Load(id)
+	want := export.Collect(e.srv.d.Builder.Build(events, 0))
+	values := func(in []IOCValue) []string {
+		out := []string{}
+		for _, v := range in {
+			out = append(out, v.Value)
+		}
+		return out
+	}
+	if !slices.Equal(values(got.IPs), want.IPs) || !slices.Equal(values(got.Domains), want.Domains) || !slices.Equal(values(got.URLs), want.URLs) ||
+		len(got.Files) != len(want.Files) || len(got.Files) == 0 || got.Files[0].SHA256 != want.Files[0].SHA256 || got.Files[0].Name != hostileName {
+		t.Fatalf("endpoint %+v\nexport.Collect %+v", got, want)
+	}
+	if !slices.Equal(values(got.IPs), []string{"93.184.215.14"}) || strings.Contains(rec.Body.String(), "192.168.122.7") ||
+		!slices.Equal(values(got.Domains), []string{"c2.evil.example"}) || !slices.Equal(values(got.URLs), []string{"http://c2.evil.example/gate.php?id=1"}) {
+		t.Fatalf("iocs %+v", got)
+	}
+	if got.IPs[0].Defanged != "93[.]184[.]215[.]14" || got.URLs[0].Defanged != "hxxp://c2[.]evil[.]example/gate.php?id=1" {
+		t.Fatalf("defanged: %+v %+v", got.IPs, got.URLs)
+	}
+}
+
+func TestIOCEndpointRefusesUnknownSessionsAndBadIDs(t *testing.T) {
+	e, _ := iocEnv(t)
+	for path, code := range map[string]int{
+		"/api/sessions/00000000-0000-0000-0000-000000000000/iocs": 404,
+		"/api/sessions/zzzzzzzz-0000-0000-0000-000000000000/iocs": 400,
+	} {
+		if rec := e.do(httptest.NewRequest("GET", path, nil)); rec.Code != code {
+			t.Errorf("%s: %d, want %d (%s)", path, rec.Code, code, bytes.TrimSpace(rec.Body.Bytes()))
+		}
+	}
+}
+
+// Reports get mailed and pasted into tickets: their IOCs must be inert
+// there (no clickable URL, no auto-linked domain).
+func TestHTMLReportListsIOCsDefanged(t *testing.T) {
+	e, id := iocEnv(t)
+	body := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format=html", nil)).Body.String()
+	// The activity lanes below keep the raw evidence; only the IOC section,
+	// the part analysts copy out, is checked.
+	_, sec, _ := strings.Cut(body, "<h2>Indicators of compromise</h2>")
+	sec, _, _ = strings.Cut(sec, "<h2>")
+	for _, want := range []string{"93[.]184[.]215[.]14", "c2[.]evil[.]example", "hxxp://c2[.]evil[.]example/gate.php?id=1"} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("IOC section lacks %q:\n%s", want, sec)
+		}
+	}
+	for _, live := range []string{"http://c2.evil.example", "93.184.215.14", "192.168.122.7"} {
+		if strings.Contains(sec, live) {
+			t.Errorf("IOC section carries %q live", live)
 		}
 	}
 }

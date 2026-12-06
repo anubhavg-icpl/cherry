@@ -9,6 +9,9 @@
 //   - A report is the whole session (no ?at=): it is what the analyst files.
 //   - Cards keep their full Detail rows (Fields are display-truncated).
 //   - reportFormat versions the JSON shape; bump it when a field changes meaning.
+//   - The HTML's IOC section is export.Collect's (as the exports and the
+//     UI's IOCs tab) and defanged: reports get mailed and pasted, where a
+//     live URL or domain turns into a link someone clicks.
 package web
 
 import (
@@ -54,6 +57,7 @@ type htmlReport struct {
 	Report
 	Sample *sample.Info
 	Lanes  []lane
+	IOCs   IOCList
 }
 
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +109,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	h := htmlReport{Report: rep, Lanes: []lane{
 		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Files", rep.File}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS}, {"IDS alerts", rep.IDS},
-	}}
+	}, IOCs: iocList(id, export.Collect(rep.View))}
 	if len(rep.Sample) > 0 {
 		var info sample.Info
 		if json.Unmarshal(rep.Sample, &info) == nil {

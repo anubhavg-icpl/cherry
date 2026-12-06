@@ -5,6 +5,18 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+### Added
+- An IOCs tab in the analyst UI: the sample's, its zip entries' and the
+  dropped files' SHA-256 (with file names), and the public IP addresses,
+  domains and URLs of the session, each value and each list one click to
+  copy, plus "Copy all". A Defang toggle switches to `hxxp://` and `[.]`
+  for pasting into tickets. It follows a live run and the replay slider.
+  The values come from `GET /api/sessions/{id}/iocs`, built on the same
+  extraction as the STIX and MISP exports, so the three never disagree
+  (private addresses and local names stay out of all of them).
+- The HTML report has an "Indicators of compromise" section with the same
+  values, defanged: reports get mailed, and a live URL there is a link.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

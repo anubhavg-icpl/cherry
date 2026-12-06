@@ -6,6 +6,14 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- Memory dumps of samples that die young: each new process of the sample
+  is also dumped 3 s and 8 s after the agent first sees it, and a crashing
+  one is dumped the moment WerFault.exe names it (`-p <pid>`), while
+  Windows Error Reporting still holds it (reason "exit"). On a lab run
+  Snake Keylogger crashed at 16 s and AsyncRAT at about 10 s, before the
+  30 s round, and got no dump. Same caps (16 processes, a process dumped
+  several times holds one slot); WerFault itself is never dumped. Early
+  dumps report reason "interval", which the host already shows.
 - YARA scans the submitted sample itself: when a run starts, the files of
   the zip (bounded by the sample limits and half the session's drop quota)
   are stored in the session's drops in the background and scanned like
@@ -62,8 +70,8 @@ All notable changes to Cherry. The format follows
   most 32 MiB per process, 16 processes and 256 MiB per session, skipping
   Windows' own modules. Each dump is uploaded as the drop
   `memory:<pid>:<image>` and reported in a `memdump` event; unchanged
-  memory is sent once. A process that exits between two rounds is missed
-  (no termination hook).
+  memory is sent once. A process that exits without crashing before its
+  first early dump is missed (no termination hook).
 - Remote guests: with CHERRY_REMOTE_IFACE / CHERRY_REMOTE_NET /
   CHERRY_REMOTE_HOST_IP set, Cherry drives no VMs and analyses guests that
   already run elsewhere (cloud instances, one fresh guest per run); the

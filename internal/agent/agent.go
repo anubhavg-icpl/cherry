@@ -55,7 +55,10 @@ type Config struct {
 	// MemdumpAt are the dump rounds' offsets from the autorun start; nil =
 	// defaultMemdumpAt.
 	MemdumpAt []time.Duration
-	Logf      func(string, ...any)
+	// MemdumpEarly are each target's early dumps' offsets from when it is
+	// first seen; nil = defaultMemdumpEarly.
+	MemdumpEarly []time.Duration
+	Logf         func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
@@ -148,7 +151,8 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	cctx, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	var md *memdumper
-	primed := a.startCollectors(cctx, &wg)
+	var tap memdumpTap
+	primed := a.startCollectors(cctx, &wg, &tap)
 	if isURL {
 		// Only once every collector has its baseline: a browser started
 		// earlier would be part of the baseline and never reported.
@@ -169,7 +173,7 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 				a.cfg.Logf("memdump baseline: %v", err)
 			}
 			if started := a.startAutorun(auto); started != "" && err == nil {
-				md = a.startMemdumps(cctx, &wg, before, started)
+				md = a.startMemdumps(cctx, &wg, &tap, before, started)
 			}
 		case <-ctx.Done():
 		}
@@ -245,8 +249,9 @@ var handOver = func(dest string) error { return nil }
 // === collectors ===
 
 // startCollectors starts one goroutine per collector; the returned channel
-// closes when each has finished its first (baseline) tick.
-func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan struct{} {
+// closes when each has finished its first (baseline) tick. Process polls and
+// exec events are also handed to tap (memdump.go), which never blocks.
+func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *memdumpTap) <-chan struct{} {
 	s := a.cfg.Sources
 	var first sync.WaitGroup
 	primed := make(chan struct{})
@@ -286,6 +291,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan 
 			a.cfg.Logf("proc: %v", err)
 			return
 		}
+		tap.see(procs...)
 		if ev := pd.New(procs); len(ev) > 0 {
 			a.post(ctx, "proc", ev)
 		}
@@ -335,6 +341,13 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan 
 		go func() {
 			defer wg.Done()
 			err := s.Execs.Watch(ctx, func(p, parent Proc) {
+				// Before Saw's dedupe: the memdumper keeps its own record,
+				// and a WerFault seen here is ~1 s ahead of the next poll.
+				if parent.PID != 0 {
+					tap.see(parent, p)
+				} else {
+					tap.see(p)
+				}
 				if pd.Saw(p) {
 					select {
 					case execs <- procEventOf(p, parent):

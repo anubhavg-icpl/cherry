@@ -605,6 +605,33 @@ subprocess.Popen([pglog_path], start_new_session=True)
 		}
 	}
 
+	// #35: the threat-intel exports of the real run carry its real IOCs,
+	// and the UI's buttons point at them. Saved as artifacts for a
+	// validator (docs/GETSTARTED.md: STIX checked with OASIS's validator).
+	ui("Activity tab: the STIX and MISP buttons", tab("activity"), chromedp.Poll[chromedp.Void](
+		`document.getElementById("exp-stix").href.endsWith("/report?format=stix") && document.getElementById("exp-misp").href.endsWith("/report?format=misp")`,
+		chromedp.WithPollingInterval(250*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)))
+	for format, want := range map[string][]string{
+		"stix": {`[url:value = 'http://example.com/cherry-http']`, `[domain-name:value = 'example.com']`, `"external_id": "T1543.002"`},
+		"misp": {`"value": "example.com"`, `"value": "http://example.com/cherry-http"`, `Systemd Service - T1543.002`},
+	} {
+		r, err := http.Get(lvUI + "/api/sessions/" + run.Session + "/report?format=" + format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if artifacts != "" {
+			os.WriteFile(filepath.Join(artifacts, "export."+format+".json"), b, 0o644)
+		}
+		for _, w := range want {
+			if r.StatusCode != 200 || !bytes.Contains(b, []byte(w)) {
+				t.Fatalf("%s export (%d) lacks %s:\n%.2000s", format, r.StatusCode, w, b)
+			}
+		}
+	}
+	ui("back to the Run tab", tab("run")) // step 6 drives the Run tab's controls
+
 	// ---- 6. The same, offline (#34): fake internet, nothing leaves ----
 	// The sample resolves and calls a C2 that does not exist, and tries a raw
 	// TCP connection to a public address; it writes what it saw to /tmp,

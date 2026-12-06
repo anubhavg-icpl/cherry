@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/export"
 	"github.com/anubhavg-icpl/cherry/internal/sample"
 )
 
@@ -62,8 +63,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := r.URL.Query().Get("format")
-	if format != "json" && format != "html" {
-		writeErr(w, 400, "format must be json or html")
+	if format != "json" && format != "html" && format != "stix" && format != "misp" {
+		writeErr(w, 400, "format must be json, html, stix or misp")
 		return
 	}
 	events, err := s.d.Store.Load(id)
@@ -78,6 +79,22 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	rep := Report{Format: reportFormat, Session: id, Generated: s.now().UTC().Format(time.RFC3339), View: s.d.Builder.Build(events, 0)}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	if format == "stix" || format == "misp" { // threat-intel exports (#35)
+		gen := s.now().UTC()
+		conv, suffix := export.STIX, ".stix.json"
+		if format == "misp" {
+			conv, suffix = export.MISP, ".misp.json"
+		}
+		b, err := conv(id, gen, export.Collect(rep.View))
+		if err != nil {
+			writeErr(w, 500, "export: "+err.Error())
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="cherry-`+id+suffix+`"`)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(b)
+		return
+	}
 	if format == "json" {
 		w.Header().Set("Content-Disposition", `attachment; filename="cherry-`+id+`.json"`)
 		w.Header().Set("Content-Type", "application/json")
@@ -87,7 +104,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := htmlReport{Report: rep, Lanes: []lane{
-		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Files", rep.File}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS},
+		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Files", rep.File}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS}, {"IDS alerts", rep.IDS},
 	}}
 	if len(rep.Sample) > 0 {
 		var info sample.Info

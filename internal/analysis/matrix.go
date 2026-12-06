@@ -90,3 +90,8 @@ func matrixOf(lanes ...[]Card) []MatrixColumn {
 	}
 	return cols
 }
+
+// AttackName is the technique's name in the embedded ATT&CK release ("" if
+// it is not there); exports (#35) use it for MISP's galaxy tags, which key
+// on MITRE's names.
+func AttackName(id string) string { return attack.Techniques[id].Name }

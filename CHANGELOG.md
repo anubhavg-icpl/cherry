@@ -18,6 +18,12 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- STIX 2.1 and MISP exports (#35): "STIX 2.1" and "MISP event" buttons
+  download a session's indicators (sample and dropped-file hashes, domains,
+  public IPs, URLs) and its ATT&CK techniques. Sandbox-internal addresses
+  and local names are left out; ids are stable across re-exports. The MISP
+  event is TLP:AMBER, your organisation only, unpublished. The HTML report
+  now lists IDS alerts too.
 - capa (#33): every dropped PE or ELF is analysed by Mandiant's capa in
   the background (one at a time, 3 minutes each at most). Its capabilities,
   with their ATT&CK and MBC IDs, show on the file card ("Can") and in

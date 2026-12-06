@@ -1,0 +1,200 @@
+package export
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
+)
+
+const (
+	h1 = "1111111111111111111111111111111111111111111111111111111111111111"
+	h2 = "2222222222222222222222222222222222222222222222222222222222222222"
+	h3 = "3333333333333333333333333333333333333333333333333333333333333333"
+)
+
+func kv(k, v string) analysis.KV { return analysis.KV{Key: k, Value: v} }
+
+// fixture: a session with one IOC of every kind and the noise next to it
+// that must not leave (sandbox addresses, sinkhole answers, local names,
+// files whose content was not uploaded).
+func fixture() analysis.View {
+	tag := func(id string) []analysis.Tag { return []analysis.Tag{{ID: id, Name: "cherry name", Why: "x"}} }
+	return analysis.View{
+		Verdict: analysis.Verdict{Level: "malicious"},
+		Sample:  json.RawMessage(`{"name":"invoice.zip","sha256":"` + h1 + `","sha1":"aa","md5":"bb","files":[{"name":"invoice.exe","sha256":"` + h2 + `","sha1":"cc","md5":"dd"}]}`),
+		File: []analysis.Card{
+			{Detail: []analysis.KV{kv("Path", `C:\Users\a\AppData\Roaming\upd.dll`)}, Download: h3, Tags: tag("T1547.001")},
+			{Detail: []analysis.KV{kv("Path", "/tmp/gone")}, Download: ""}, // deleted: no content
+		},
+		Net: []analysis.Card{
+			{Detail: []analysis.KV{kv("Remote address", "93.184.215.14")}},
+			{Detail: []analysis.KV{kv("Remote address", "192.168.222.1")}},
+			{Detail: []analysis.KV{kv("Remote address", "2606:4700::6810:84e5")}},
+			{Detail: []analysis.KV{kv("Remote address", "203.0.113.5")}}, // documentation range
+		},
+		DNS: []analysis.Card{
+			{Detail: []analysis.KV{kv("Name", "C2.Evil.example."), {Key: "Answer", Value: "104.20.23.154", Group: "Answers"}, {Key: "Answer", Value: "198.18.0.9", Group: "Answers"}, {Key: "Answer", Value: "CNAME cdn.example", Group: "Answers"}}},
+			{Detail: []analysis.KV{kv("Name", "printer.local")}},
+			{Detail: []analysis.KV{kv("Name", "c2.evil.example"), {Key: "Answer", Value: "192.168.222.1", Group: "Answers"}}},
+		},
+		HTTP: []analysis.Card{
+			{Detail: []analysis.KV{kv("URL", "http://c2.evil.example/gate.php?id='1'")}, Tags: tag("T1071.004")},
+			{Detail: []analysis.KV{kv("URL", "http://192.168.222.1:8000/api/x")}},
+		},
+	}
+}
+
+func TestCollectKeepsOnlyShareableIndicators(t *testing.T) {
+	io := Collect(fixture())
+	if io.Sample != "invoice.zip" || io.Verdict != "malicious" {
+		t.Fatalf("header: %+v", io)
+	}
+	if len(io.Files) != 3 || io.Files[0].SHA256 != h1 || io.Files[0].MD5 != "bb" || !io.Files[1].FromSampleFile ||
+		io.Files[2].Name != "upd.dll" || !io.Files[2].Dropped {
+		t.Fatalf("files: %+v", io.Files)
+	}
+	if strings.Join(io.Domains, ",") != "c2.evil.example" {
+		t.Fatalf("domains: %v", io.Domains)
+	}
+	if strings.Join(io.IPs, ",") != "104.20.23.154,2606:4700::6810:84e5,93.184.215.14" {
+		t.Fatalf("ips: %v", io.IPs)
+	}
+	if strings.Join(io.URLs, ",") != "http://c2.evil.example/gate.php?id='1'" {
+		t.Fatalf("urls: %v", io.URLs)
+	}
+	// Names come from the ATT&CK release, not Cherry's labels.
+	if len(io.Techniques) != 2 || io.Techniques[0] != (Technique{"T1071.004", "DNS"}) || io.Techniques[1].Name != "Registry Run Keys / Startup Folder" {
+		t.Fatalf("techniques: %+v", io.Techniques)
+	}
+}
+
+// The STIX 2.1 properties every object needs (sections 3.x, 4.x), patterns
+// with the quote escaped (9.2), refs that resolve, and identical bytes on
+// a second export.
+func TestSTIXBundleIsValidAndDeterministic(t *testing.T) {
+	gen := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	b, err := STIX("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, Collect(fixture()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := STIX("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, Collect(fixture()))
+	if !bytes.Equal(b, again) {
+		t.Fatal("two exports of one session differ")
+	}
+	var bun struct {
+		Type    string           `json:"type"`
+		ID      string           `json:"id"`
+		Objects []map[string]any `json:"objects"`
+	}
+	if err := json.Unmarshal(b, &bun); err != nil || bun.Type != "bundle" || !strings.HasPrefix(bun.ID, "bundle--") {
+		t.Fatalf("bundle: %v %s", err, b[:80])
+	}
+	ids := map[string]bool{}
+	byType := map[string]int{}
+	var report map[string]any
+	var patterns []string
+	for _, o := range bun.Objects {
+		typ, _ := o["type"].(string)
+		id, _ := o["id"].(string)
+		if !strings.HasPrefix(id, typ+"--") || len(id) != len(typ)+2+36 || o["spec_version"] != "2.1" ||
+			o["created"] != o["modified"] || !strings.HasSuffix(o["created"].(string), "Z") {
+			t.Fatalf("common properties: %v", o)
+		}
+		ids[id] = true
+		byType[typ]++
+		switch typ {
+		case "report":
+			report = o
+		case "indicator":
+			if o["pattern_type"] != "stix" || o["valid_from"] == nil || o["created_by_ref"] == nil {
+				t.Fatalf("indicator: %v", o)
+			}
+			patterns = append(patterns, o["pattern"].(string))
+		case "attack-pattern":
+			ref := o["external_references"].([]any)[0].(map[string]any)
+			if ref["source_name"] != "mitre-attack" || (ref["external_id"] == "T1547.001" && ref["url"] != "https://attack.mitre.org/techniques/T1547/001/") {
+				t.Fatalf("attack-pattern: %v", o)
+			}
+		}
+	}
+	if byType["identity"] != 1 || byType["report"] != 1 || byType["indicator"] != 3+1+3+1 || byType["attack-pattern"] != 2 {
+		t.Fatalf("objects: %v", byType)
+	}
+	for _, r := range report["object_refs"].([]any) {
+		if !ids[r.(string)] {
+			t.Fatalf("dangling ref %v", r)
+		}
+	}
+	if len(report["object_refs"].([]any)) != len(bun.Objects)-1 {
+		t.Fatalf("report refs %d of %d objects", len(report["object_refs"].([]any)), len(bun.Objects))
+	}
+	want := map[string]bool{
+		`[file:hashes.'SHA-256' = '` + h3 + `']`:                   true,
+		`[domain-name:value = 'c2.evil.example']`:                  true,
+		`[ipv6-addr:value = '2606:4700::6810:84e5']`:               true,
+		`[url:value = 'http://c2.evil.example/gate.php?id=\'1\'']`: true,
+		`[ipv4-addr:value = '93.184.215.14']`:                      true,
+	}
+	for _, p := range patterns {
+		delete(want, p)
+	}
+	if len(want) != 0 {
+		t.Fatalf("patterns missing %v\nhave %v", want, patterns)
+	}
+}
+
+func TestMISPEventCarriesIndicatorsAndATTACKGalaxy(t *testing.T) {
+	gen := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	b, err := MISP("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, Collect(fixture()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Event struct {
+			UUID, Info, Date, ThreatLevel, Distribution string
+			Attribute                                   []mispAttribute
+			Tag                                         []mispTag
+		}
+	}
+	// field names differ from Go's: decode by hand
+	var raw map[string]map[string]json.RawMessage
+	json.Unmarshal(b, &raw)
+	e := raw["Event"]
+	json.Unmarshal(e["Attribute"], &doc.Event.Attribute)
+	json.Unmarshal(e["Tag"], &doc.Event.Tag)
+	str := func(k string) string { var s string; json.Unmarshal(e[k], &s); return s }
+	if str("threat_level_id") != "1" || str("distribution") != "0" || str("date") != "2026-12-06" || len(str("uuid")) != 36 ||
+		!strings.Contains(str("info"), "invoice.zip (malicious)") {
+		t.Fatalf("event: %s", b)
+	}
+	got := map[string]string{}
+	for _, a := range doc.Event.Attribute {
+		got[a.Type+" "+a.Value] = a.Category
+		if !a.ToIDS || len(a.UUID) != 36 {
+			t.Fatalf("attribute: %+v", a)
+		}
+	}
+	for k, cat := range map[string]string{
+		"filename|sha256 invoice.zip|" + h1:          "Payload delivery",
+		"md5 bb":                                     "Payload delivery",
+		"filename|sha256 upd.dll|" + h3:              "Artifacts dropped",
+		"domain c2.evil.example":                     "Network activity",
+		"ip-dst 93.184.215.14":                       "Network activity",
+		"url http://c2.evil.example/gate.php?id='1'": "Network activity",
+	} {
+		if got[k] != cat {
+			t.Errorf("attribute %q: category %q (have %v)", k, got[k], got)
+		}
+	}
+	tags := ""
+	for _, tg := range doc.Event.Tag {
+		tags += tg.Name + "\n"
+	}
+	if !strings.Contains(tags, "tlp:amber\n") || !strings.Contains(tags, `misp-galaxy:mitre-attack-pattern="Registry Run Keys / Startup Folder - T1547.001"`) {
+		t.Fatalf("tags: %s", tags)
+	}
+}

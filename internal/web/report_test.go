@@ -128,3 +128,26 @@ func TestReportOfAURLRunShowsTheURL(t *testing.T) {
 		t.Fatalf("report:\n%s", body)
 	}
 }
+
+// #35: the threat-intel exports download as JSON attachments carrying the
+// uploaded sample's hash (as the host computed it) and the techniques.
+func TestSTIXAndMISPExportsDownload(t *testing.T) {
+	e, id, payload := reportEnv(t)
+	sum := sha256.Sum256(payload)
+	h := hex.EncodeToString(sum[:])
+	for format, want := range map[string][]string{
+		"stix": {`"type": "bundle"`, `[file:hashes.'SHA-256' = '` + h + `']`, `"external_id": "T1059.001"`},
+		"misp": {`"Event"`, `|` + h + `"`, `misp-galaxy:mitre-attack-pattern=\"PowerShell - T1059.001\"`},
+	} {
+		rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format="+format, nil))
+		if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json" ||
+			rec.Header().Get("Content-Disposition") != `attachment; filename="cherry-`+id+`.`+format+`.json"` || !json.Valid(rec.Body.Bytes()) {
+			t.Fatalf("%s: %d %v", format, rec.Code, rec.Header())
+		}
+		for _, w := range want {
+			if !strings.Contains(rec.Body.String(), w) {
+				t.Errorf("%s lacks %s", format, w)
+			}
+		}
+	}
+}

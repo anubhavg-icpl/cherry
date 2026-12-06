@@ -215,6 +215,10 @@ and Save snapshot again).
    requests, every packet on the VM network ("Download PCAP", for Wireshark)
    and a screenshot every 3 seconds.
 4. Watch the Activity and Process tree tabs. Click "Stop VM" when done. The VM is powered off.
+5. Share the result: under the verdict, "STIX 2.1" and "MISP event"
+   download the run's indicators and ATT&CK techniques for a SOC tool (a
+   MISP or OpenCTI import, a TIP). Review before sharing: the MISP event
+   is marked TLP:AMBER and "your organisation only".
 
 ## Troubleshooting
 

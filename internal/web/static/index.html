@@ -12,7 +12,7 @@
   #timer #tleft #b-extend
   #slider #row-net|proc|reg|file|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
-  #exp-json #exp-html #exp-pcap #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
+  #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err), .card, .card .tags .tag,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
   [data-tab=run|activity|tree|matrix|screen] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -316,7 +316,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
   <section role="tabpanel" id="tab-activity" aria-labelledby="t-activity" hidden>
     <div class="act-head">
       <p id="act-hint">Run a sample, or pick a recorded session at the top, to see what it did.</p>
-      <div id="verdict" hidden role="status"><div id="verdict-level"></div><ul id="verdict-reasons"></ul><p id="sample-id" hidden></p><p class="hint">From ATT&amp;CK rules on what the guest reported: a triage aid, not proof either way.</p><div id="exports"><a class="btn small" id="exp-html" download>Download report (HTML)</a><a class="btn small" id="exp-json" download>Download JSON</a><a class="btn small" id="exp-pcap" download title="Every packet of the run on the VM network, for Wireshark (needs dumpcap on the host)">Download PCAP</a></div></div>
+      <div id="verdict" hidden role="status"><div id="verdict-level"></div><ul id="verdict-reasons"></ul><p id="sample-id" hidden></p><p class="hint">From ATT&amp;CK rules on what the guest reported: a triage aid, not proof either way.</p><div id="exports"><a class="btn small" id="exp-html" download>Download report (HTML)</a><a class="btn small" id="exp-json" download>Download JSON</a><a class="btn small" id="exp-pcap" download title="Every packet of the run on the VM network, for Wireshark (needs dumpcap on the host)">Download PCAP</a><a class="btn small" id="exp-stix" download title="Indicators (hashes, domains, IPs, URLs) and ATT&amp;CK techniques as a STIX 2.1 bundle">STIX 2.1</a><a class="btn small" id="exp-misp" download title="The same as a MISP event (TLP:AMBER, your organisation only)">MISP event</a></div></div>
       <figure id="shot"><figcaption id="shotcap">VM screen</figcaption><img id="shotimg" alt="Screenshot of the VM at the selected time"></figure>
     </div>
     <div class="lanes">
@@ -766,6 +766,7 @@ async function loadView(id, at) {
   catch (e) { $("act-hint").textContent = "Could not load activity: " + e.message; return; }
   const base = "/api/sessions/" + encodeURIComponent(id) + "/report?format=";
   $("exp-html").href = base + "html"; $("exp-json").href = base + "json";
+  $("exp-stix").href = base + "stix"; $("exp-misp").href = base + "misp";
   $("exp-pcap").href = "/api/sessions/" + encodeURIComponent(id) + "/pcap";
   lastDuration = v.duration || 0;
   if (at == null) slider.max = lastDuration;

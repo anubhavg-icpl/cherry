@@ -6,6 +6,14 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- Threat marks on the process tree, as ANY.RUN shows them: each process
+  gets a level badge (scored with the session verdict's own weights and
+  thresholds, over that process's events only), a chip per ATT&CK
+  technique and a chip per YARA family found in its memory dumps. A chip
+  opens the events behind it. Events are attributed only by the PID they
+  name themselves (a process start, a connection's owner, a memory dump);
+  registry, file, DNS and HTTP events name no process and mark no node.
+  The HTML report's process tree shows the same marks.
 - A demo video in the README (docs/media/demo-windows.mp4): a real Remcos
   sample analysed on a Windows Server 2025 guest in the isolated AWS lab,
   recorded from the UI with dev/record. `-submit` starts the run from the

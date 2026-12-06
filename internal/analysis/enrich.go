@@ -333,12 +333,12 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			}
 			switch ev.Type {
 			case "proc":
-				v.Proc = append(v.Proc, tagged(procCard(o, at)))
+				v.Proc = append(v.Proc, withPID(tagged(procCard(o, at)), o.get("Id")))
 			case "reg":
 				v.Reg = append(v.Reg, tagged(regCard(o, at)))
 			case "net":
 				if c, ok := e.netCard(o, at); ok {
-					v.Net = append(v.Net, tagged(c))
+					v.Net = append(v.Net, withPID(tagged(c), o.get("OwningProcess")))
 				}
 			case "dns":
 				if !fqdnExcluded(o.get("Name")) {
@@ -349,7 +349,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			case "samplefile":
 				v.File = append(v.File, withContent(sampleFileCard(o, at), validSHA256(o.get("SHA256"))))
 			case "memdump":
-				v.File = append(v.File, withContent(memdumpCard(o, at), validSHA256(o.get("SHA256"))))
+				v.File = append(v.File, withPID(withContent(memdumpCard(o, at), validSHA256(o.get("SHA256"))), o.get("PID")))
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
 					v.HTTP = append(v.HTTP, tagged(httpCard(o, at)))
@@ -365,6 +365,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		v.IDS = append(v.IDS, idsCard(a, first))
 	}
 	flatten(tree, 0, baseline, &v.Tree)
+	markTree(v.Tree, v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File)
 	v.Matrix = matrixOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File)
 	v.Verdict = withIDSVerdict(withYaraVerdict(verdictOf(v.Proc, v.Reg, v.Net, v.HTTP, v.DNS, v.File), v.File), alerts)
 	return v

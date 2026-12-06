@@ -13,7 +13,8 @@
   #slider #row-net|proc|reg|file|http|dns #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
   #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err
-  #iocs #ioc-defang #ioc-copy-all #c-iocs), .card, .card .tags .tag, #iocs .ioc[data-ioc=files|ips|domains|urls] li .v,
+  #iocs #ioc-defang #ioc-copy-all #c-iocs), .card, .card .tags .tag, #tree .node .lvl,
+  #tree .node .chip[data-tech|data-family], #iocs .ioc[data-ioc=files|ips|domains|urls] li .v,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
   [data-tab=run|activity|tree|matrix|iocs|screen] are driven by browser_test.go.
   The run upload's field order matters: "os" and "duration" must precede
@@ -182,6 +183,13 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 .tree .node b { font-weight:650; }
 .tree .pid { font-size:12.5px; color:var(--mute); background:var(--sunk); border-radius:4px; padding:0 6px; }
 .tree .cli { color:var(--mute); flex-basis:100%; overflow-wrap:anywhere; }
+/* Per-process marks (analysis/proctags.go): level badge, technique and family chips. */
+.tree .lvl { font-size:12px; font-weight:700; border-radius:4px; padding:0 6px; text-transform:capitalize; }
+.tree .lvl[data-level=malicious] { background:var(--cherry-soft); color:var(--cherry); }
+.tree .lvl[data-level=suspicious] { background:color-mix(in srgb,var(--k-reg) 18%,transparent); color:var(--k-reg); }
+.tree .chip { font:600 11.5px/1.4 var(--mono); padding:0 6px; border-radius:4px; border:1px solid color-mix(in srgb,var(--k-proc) 45%,var(--line)); background:color-mix(in srgb,var(--k-proc) 10%,var(--panel)); color:inherit; cursor:pointer; }
+.tree .chip.fam { border-color:color-mix(in srgb,var(--cherry) 45%,var(--line)); background:var(--cherry-soft); color:var(--cherry); }
+.tree .chip:hover, .tree .chip:focus-visible { background:color-mix(in srgb,var(--k-proc) 22%,var(--panel)); }
 
 /* === IOCs TAB: export.Collect's values, one copyable list per kind === */
 .ioc-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin-bottom:10px; }
@@ -919,9 +927,38 @@ function renderView(v) {
     d.style.setProperty("--d", n.depth || 0);
     if (!n.depth) d.style.setProperty("--guide", "none");
     d.append(el("b", null, n.name || "Unknown"), el("span", "pid mono", "PID " + (n.pid || "?")));
+    if (n.level) {
+      const b = el("span", "lvl", n.level);
+      b.dataset.level = n.level;
+      b.title = "Score " + n.score + " from the events naming this PID, weighed like the session verdict";
+      d.appendChild(b);
+    }
+    // Chips open the events behind them: the cards analysis attributed to this PID (card.pid).
+    const who = " · " + (n.name || "Unknown") + " (" + n.pid + ")";
+    for (const t of n.tags || []) {
+      const c = el("button", "chip", t.id);
+      c.dataset.tech = t.id;
+      c.title = t.name + ": " + t.why;
+      c.onclick = () => openCards(v, t.id + " " + t.name + who, x => x.pid === n.pid && (x.tags || []).some(y => y.id === t.id));
+      d.appendChild(c);
+    }
+    for (const f of n.families || []) {
+      const c = el("button", "chip fam", f);
+      c.dataset.family = f;
+      c.title = "YARA family " + f + " in this process's memory";
+      c.onclick = () => openCards(v, "YARA " + f + who, x => x.pid === n.pid && (x.yara || []).some(y => y.family === f));
+      d.appendChild(c);
+    }
     if (n.cmdline && n.cmdline !== "Unknown") d.appendChild(el("span", "cli mono", n.cmdline));
     tree.appendChild(d);
   }
+}
+// openCards lists, in the dialog, every activity card that keep(card) accepts.
+function openCards(v, title, keep) {
+  openDialog(title, body => {
+    for (const k of ["proc", "reg", "file", "net", "http", "dns"])
+      for (const c of v[k] || []) if (keep(c)) body.appendChild(makeCard(c));
+  });
 }
 // renderMatrix fills the ATT&CK tab; a technique opens the cards carrying it.
 function renderMatrix(v) {
@@ -940,10 +977,7 @@ function renderMatrix(v) {
       const b = el("button", "tech");
       b.dataset.tech = t.id;
       b.append(el("b", "mono", t.id), document.createTextNode(t.name + (t.count > 1 ? " ×" + t.count : "")));
-      b.onclick = () => openDialog(t.id + " " + t.name, body => {
-        for (const k of ["proc", "reg", "file", "net", "http", "dns"])
-          for (const c of v[k] || []) if ((c.tags || []).some(x => x.id === t.id)) body.appendChild(makeCard(c));
-      });
+      b.onclick = () => openCards(v, t.id + " " + t.name, c => (c.tags || []).some(x => x.id === t.id));
       d.appendChild(b);
     }
     box.appendChild(d);

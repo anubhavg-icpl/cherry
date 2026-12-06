@@ -85,7 +85,7 @@ func (w *winFake) infect() {
 	w.procs = append(w.procs, agent.Proc{PID: 4242, PPID: 100, Name: "evil.exe",
 		Path: `C:\Users\a\Desktop\temp\evil.exe`, Cmdline: `evil.exe --beacon <img src=x onerror=alert(1)>`})
 	w.conns = append(w.conns, agent.Conn{LocalAddr: netip.MustParseAddr("192.168.222.2"), LocalPort: 49700,
-		RemoteAddr: netip.MustParseAddr("8.8.8.8"), RemotePort: 443, State: "Established", PID: 4242})
+		RemoteAddr: netip.MustParseAddr("8.8.8.8"), RemotePort: 4444, State: "Established", PID: 4242}) // 4444: T1571, owned by evil.exe, so its tree node is marked
 	w.regs = append(w.regs, agent.RegValue{Path: `HKEY_USERS\S-1-5-21-1\Software\Microsoft\Windows\CurrentVersion\Run`,
 		Name: "evil", Value: `C:\Users\a\Desktop\temp\evil.exe`})
 }
@@ -469,6 +469,22 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	}
 	if tree := text("tree"); !strings.Contains(tree, "4242") {
 		t.Errorf("tree lacks the sample PID: %q", tree)
+	}
+	// Step 5a: the connection evil.exe owns (OwningProcess 4242, port 4444)
+	// marks its node suspicious with a T1571 chip that opens that card; the
+	// Run key write names no process, so no node carries T1547.001.
+	if err := chromedp.Do(bctx,
+		waitJS(`(() => { const n = [...document.querySelectorAll("#tree .node")].find(d => d.querySelector("b").textContent === "evil.exe");
+			return n && (n.querySelector(".lvl") || {}).textContent === "suspicious" && n.querySelector('.chip[data-tech="T1571"]'); })()`),
+		waitJS(`!document.querySelector('#tree .chip[data-tech="T1547.001"]')`),
+		shot("3a-process-tree-marks"),
+		chromedp.Click(chromedp.CSS(`#tree .chip[data-tech="T1571"]`)),
+		waitJS(`document.getElementById("modal-title").textContent === "T1571 Non-Standard Port · evil.exe (4242)" &&
+			document.querySelectorAll("#modal-body .card").length === 1 &&
+			document.querySelector("#modal-body .card").textContent.includes("evil")`),
+		chromedp.Click(chromedp.ID("modal-close")),
+	); err != nil {
+		t.Fatalf("process tree marks: %v (tree %q, modal %q)", err, text("tree"), text("modal-body"))
 	}
 
 	// Step 5b: View Detail shows the raw event the agent posted.

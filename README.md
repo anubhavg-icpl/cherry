@@ -4,6 +4,16 @@ Run a suspicious file in a throwaway VM and watch what it does, live, from your 
 
 Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One Go binary drives Windows and Linux guests, decrypts their HTTP(S) with a host-side proxy, records processes, files, persistence, connections and DNS from a guest agent, dumps the sample's memory for YARA, and turns it all into a verdict with MITRE ATT&CK techniques. You see it live and as a replayable timeline.
 
+## Demo: a Windows analysis, end to end
+
+[![Watch Cherry analyse Remcos on Windows Server 2025: click to play the video](docs/media/demo-poster.png)](docs/media/demo-windows.mp4)
+
+The video shows a real Remcos RAT sample analysed on a Windows Server 2025 guest in the isolated AWS lab, offline with fake internet. It was recorded from Cherry's UI with `go run ./dev/record`, and the waiting part is sped up 5×.
+- **The run:** choose the guest and network, submit, then watch the cards arrive live.
+- **The verdict:** malicious, from a Defender exclusion made through PowerShell, a packed `.text` section and YARA naming the **Remcos** family in the sample's memory dumps.
+- **Then:** the process tree, ATT&CK, the IOCs and the card details.
+- **One difference from normal use:** the sample was submitted from the lab host through Cherry's API, so the malware never touched the recording machine. Normally you'd upload it from the Run form.
+
 ![Activity: the verdict with its ATT&CK techniques above the process, persistence and file lanes](docs/screenshots/activity.png)
 
 ## Tested against real malware

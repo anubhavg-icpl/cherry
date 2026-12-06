@@ -6,6 +6,11 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- A demo video in the README (docs/media/demo-windows.mp4): a real Remcos
+  sample analysed on a Windows Server 2025 guest in the isolated AWS lab,
+  recorded from the UI with dev/record. `-submit` starts the run from the
+  lab host through `POST /api/run` so live malware never reaches the
+  recording machine.
 - `go run ./dev/record`: records a demo video of Cherry's UI. It drives
   the real UI in headless Chromium like an analyst (choose the guest,
   upload, run, watch the cards arrive, then the process tree, ATT&CK, IOCs

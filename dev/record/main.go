@@ -16,6 +16,9 @@
 // The caption bar is injected into the page by the recorder (#rec-caption);
 // it is not part of Cherry's UI.
 //
+// -submit <shell command> starts the run instead of uploading -sample from
+// this machine, for live malware that must stay in the lab.
+//
 //	go run ./dev/record -url http://127.0.0.1:8190 -sample s.zip -os win11 \
 //	  -net 1 -duration 120 -guest 10.77.2.20 -out docs/media/demo.mp4
 package main
@@ -49,9 +52,10 @@ func main() {
 	fps := flag.Int("fps", 5, "frames per second")
 	speed := flag.Int("speed", 5, "time-lapse factor while the run is in progress")
 	browser := flag.String("browser", "chromium", "Chromium or Chrome binary")
+	submit := flag.String("submit", "", "shell command that starts the run instead of uploading -sample from this machine")
 	flag.Parse()
-	if *sample == "" {
-		log.Fatal("-sample is required")
+	if (*sample == "") == (*submit == "") {
+		log.Fatal("give -sample or -submit")
 	}
 	frames, err := os.MkdirTemp("", "cherry-record-")
 	if err != nil {
@@ -144,11 +148,24 @@ func main() {
 	// SetValue does not fire change: the form's hints (the internet warning)
 	// follow these fields' change events.
 	js(`["os", "net", "duration", "guest"].forEach(id => document.getElementById(id)?.dispatchEvent(new Event("change", {bubbles: true})))`)
-	abs, _ := filepath.Abs(*sample)
-	do("upload", chromedp.SetUploadFiles(chromedp.ID("sample"), []string{abs}))
-	wait(4 * time.Second)
-	caption("2. Run: Cherry hands the sample to a fresh guest and starts it")
-	do("run", chromedp.Click(chromedp.ID("b-run")))
+	if *submit == "" {
+		abs, _ := filepath.Abs(*sample)
+		do("upload", chromedp.SetUploadFiles(chromedp.ID("sample"), []string{abs}))
+		wait(4 * time.Second)
+		caption("2. Run: Cherry hands the sample to a fresh guest and starts it")
+		do("run", chromedp.Click(chromedp.ID("b-run")))
+	} else {
+		// -submit: live malware must not be on the recording machine, so the
+		// run is started where the sample is (Cherry's own POST /api/run);
+		// the caption says so. The UI follows the new live session as usual.
+		wait(3 * time.Second)
+		caption("2. Run: the sample is submitted from the lab host (live malware never touches this machine)")
+		c := exec.Command("sh", "-c", *submit)
+		c.Stdout, c.Stderr = os.Stderr, os.Stderr
+		if err := c.Run(); err != nil {
+			log.Fatalf("submit: %v", err)
+		}
+	}
 	wait(3 * time.Second)
 
 	caption(fmt.Sprintf("3. Activity fills in live as the guest agent reports (%d× speed)", *speed))

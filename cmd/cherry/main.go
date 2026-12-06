@@ -86,8 +86,9 @@ func run(root string) error {
 	if err != nil {
 		return fmt.Errorf("MITM CA: %w", err)
 	}
-	machines := connectVMs(cfg)
+	machines := connectVMs(cfg, store)
 	defer machines.Close()
+	screen := screenFor(machines)
 	enricher, err := analysis.NewEnricher(cfg.GeoDB(), cfg.Countries(), cfg.MsftCSV())
 	if err != nil {
 		return err
@@ -140,13 +141,13 @@ func run(root string) error {
 			// Guest: a run that named its guest captures only it (the remote
 			// NIC is shared); see the pcap package for the unnamed case.
 			return pcap.Recorder{Exe: exe, Iface: iface, GuestPort: config.GuestPort, HostIPs: machines.GuestNets,
-				Guest: store.ExpectedGuest()}.Record(ctx, path)
+				Guest: store.ExpectedGuest(), ScreenPort: screen.port}.Record(ctx, path)
 		}
 	}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
-		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
+		Firewall: fwCheck, VNCAddr: screen.vncAddr, Screen: screen.dialer,
 		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store), ScanFile: scan, GuestNets: machines.GuestNets,
 	})
 	defer ui.Close()
@@ -208,14 +209,15 @@ func run(root string) error {
 }
 
 // connectVMs never fails: without libvirt Cherry runs with offlineVM (see
-// offline.go) so sessions can still be reviewed.
-func connectVMs(cfg config.Config) machines {
+// offline.go) so sessions can still be reviewed. store is what remote guests'
+// screens are resolved from (guestscreen).
+func connectVMs(cfg config.Config, store *session.Store) machines {
 	if r, ok, err := remoteFromEnv(getenv); ok {
 		if err != nil {
 			log.Fatalf("remote guests: %v", err)
 		}
 		log.Printf("remote guests on %s (%s), host %s: no VMs are managed", r.iface, r.net, r.hostIP)
-		return r
+		return r.withScreen(store)
 	}
 	m, err := vm.Connect(cfg)
 	if err != nil {

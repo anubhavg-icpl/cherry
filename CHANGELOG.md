@@ -6,6 +6,32 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- Screen tab and replay screenshots for remote (cloud) guests (#40, #44).
+  A remote guest serves its own screen and the host connects to it on
+  TCP 5900: the host dials only the guest bound to the run, authenticates
+  with VNC Authentication (a password that is new whenever a screen server
+  starts, reported over the agent channel, kept in the host's memory only,
+  never shown to the browser), and never connects to a server that offers
+  no password. Replay screenshots are stored every 3 seconds, as for a
+  local guest. Without a screen server the Screen tab says why there is
+  none instead of showing an empty canvas (and the host logs a repeating
+  screenshot failure once per cause).
+- `cherry-agent install|run -screen` (Windows): a built-in RFB 3.8 screen
+  server (Raw encoding; GDI capture; SendInput) started in the console
+  user's desktop session by the agent, with its process hidden from the
+  run's reports, restarted with a new password if it exits. The installer
+  adds a Windows Firewall rule admitting only the Cherry host to port
+  5900. Not yet run on a real Windows guest.
+- `cherry-agent install|run -screen-password-file <path>` (any OS): for an
+  image that runs its own VNC server (a Linux desktop); the agent reports
+  the first line of that file as the screen password. docs/REMOTE-GUESTS.md
+  has the port rule (host to guest, TCP 5900 only), the Windows notes and
+  limits, a Linux desktop image recipe (x11vnc, unverified as a whole
+  image) and a table of what the tab says when there is no screen.
+- The simulated user now stands still while the analyst drives the screen:
+  typing and a click without a move count as the analyst too (before, only
+  a cursor jump did), for 20 seconds after the last sign, and it clicks no
+  dialog in that time.
 - Malware configuration extraction (#39), starting with Remcos. A new
   "Malware configuration" lane shows the family, its C2 servers
   (`host:port`, with TLS when the configuration says so) and the settings
@@ -60,6 +86,10 @@ All notable changes to Cherry. The format follows
   program) got no static information at all. UPX copies the symbol table
   pointer from the file it packs, so it points past the end of the smaller
   packed file, and the PE parser refused the whole file (#42).
+
+### Changed
+- The README's "Known limitations" entry for cloud guests now describes
+  what exists and that it is unverified on a real cloud guest.
 
 ## [0.2.0] - 2026-12-07
 

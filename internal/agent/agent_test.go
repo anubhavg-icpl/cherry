@@ -56,6 +56,9 @@ type fakeHost struct {
 	drops     map[string][]byte // X-Cherry-Path (unescaped) -> body
 	url       string            // non-empty: a URL run (#19)
 	zip       []byte
+	screens   [][]byte     // POST /api/screen bodies (screen.go), in order
+	screenSt  atomic.Int32 // the status /api/screen answers with; 0 = 200
+	autorun   string       // non-empty: GET /autorun names this zip entry
 }
 
 func newHost(t *testing.T, zipBytes []byte) *fakeHost {
@@ -81,6 +84,28 @@ func newHost(t *testing.T, zipBytes []byte) *fakeHost {
 			return
 		}
 		w.Write([]byte(u))
+	})
+	mux.HandleFunc("GET /autorun", func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		a := h.autorun
+		h.mu.Unlock()
+		if a == "" {
+			http.NotFound(w, nil)
+			return
+		}
+		w.Write([]byte(a))
+	})
+	mux.HandleFunc("POST /api/screen", func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.ReadFrom(r.Body)
+		h.mu.Lock()
+		h.screens = append(h.screens, b.Bytes())
+		h.mu.Unlock()
+		if st := int(h.screenSt.Load()); st != 0 {
+			http.Error(w, "no", st)
+			return
+		}
+		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("POST /api/drop", func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer

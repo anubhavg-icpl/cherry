@@ -13,13 +13,16 @@
 //	                       Outside an active session: 409, nothing stored.
 //	POST /api/drop         raw bytes of a file the guest saw appear (drop.go), guest path in
 //	                       X-Cherry-Path (path-escaped); stored by SHA-256, recorded as a "drop" event.
+//	POST /api/screen       {"password": "..."}: the password of the guest's screen server (RFB on
+//	                       config.ScreenPort), remote mode only (screen.go). The host dials the
+//	                       caller's own address; the guest never names a host or port.
 //
 // ONE GUEST PER SESSION (session/guest.go, bind.go): the first guest address
 // to GET /currentsession, /download or /url while a session runs claims it
 // (or only the address the run named). Every other address gets "no" from
-// /currentsession and 409 from /download, /url, /autorun, /api/post and
-// /api/drop while that session runs; posts and drops before any claim are
-// 409 too. The address is r.RemoteAddr: nothing proxies the guest API (it
+// /currentsession and 409 from /download, /url, /autorun, /api/post,
+// /api/drop and /api/screen while that session runs; posts, drops and screen
+// reports before any claim are 409 too. The address is r.RemoteAddr: nothing proxies the guest API (it
 // is served straight off the netguard listener in cmd/cherry), so it is the
 // guest's own. Never put a proxy in front without carrying the guest
 // address through, or every guest would look like one.
@@ -76,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /ca.cer", s.ca)
 	mux.HandleFunc("POST /api/post/{typ}", s.post)
 	mux.HandleFunc("POST /api/drop", s.drop)
+	mux.HandleFunc("POST /api/screen", s.screen)
 	mux.HandleFunc("GET /url", s.runURL)
 	mux.HandleFunc("GET /autorun", s.autorun)
 	// Prefix routes: the guest protocol has always matched these with startswith, so

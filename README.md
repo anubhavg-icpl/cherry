@@ -59,7 +59,7 @@ Read these numbers with care:
 | Network | guest agent + GeoIP | outbound connections with their country, minus Microsoft and local noise |
 | HTTP(S) | host MITM proxy | method, URL, headers and body of every request, TLS decrypted |
 | DNS | host DNS recorder | every lookup, to any resolver, with its answers |
-| Screen | libvirt | the VM's display in the browser, mouse and keyboard included, plus a screenshot every 3 seconds for replay |
+| Screen | libvirt, or the guest's own screen server (remote guests) | the guest's display in the browser, mouse and keyboard included, plus a screenshot every 3 seconds for replay. Remote guests need the Windows agent installed with `-screen` or a Linux desktop image with a VNC server ([docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md)) |
 
 The host analyses what the guest sends:
 - **YARA** scans the submitted file, every dropped file and every memory dump. A rule that names a malware family makes the run malicious and names the family. Optionally add CAPEv2's family rules with `just yara-cape`.
@@ -99,7 +99,7 @@ The host is Linux. Cherry can drive guests in two ways:
 
 ## Known limitations
 
-- **No Windows desktop view for cloud guests.** With remote guests (cloud instances), Cherry gets no screen: the Screen tab and the replay screenshots stay empty, so you see the analysis but not the Windows desktop. Local libvirt guests have both. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40); an interactive Windows and Linux desktop for cloud guests is planned in [#44](https://github.com/anubhavg-icpl/cherry/issues/44).)
+- **The desktop view of cloud guests is unverified.** A remote guest has no hypervisor console, so it serves its own screen: the Windows agent installed with `-screen` (a built-in RFB server: GDI capture, SendInput) or a Linux desktop image running a VNC server, and the host connects to the guest on TCP 5900 for the Screen tab and the replay screenshots. The protocol, the host side and the agent's supervision are tested; the Windows capture and input calls have **not been run on a real Windows guest**, and no cloud guest has used any of it yet. Without a screen server the tab says why there is none. Local libvirt guests are unchanged. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40), [#44](https://github.com/anubhavg-icpl/cherry/issues/44); setup and limits in [docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md).)
 - **Some samples stay dormant offline** (Lumma and Formbook in the lab). They likely need their live C2 before they act; "Internet, recorded" runs are not evaluated yet. ([#38](https://github.com/anubhavg-icpl/cherry/issues/38))
 - **Malware configuration extraction covers Remcos only, and is unverified on real samples.** Other families are named but their C2 addresses and keys are not parsed out. The Remcos reader follows published descriptions of the format and has been run only on synthetic files. From a memory dump it finds a configuration only if the dump kept the PE headers and the resource section. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
 - **Packer detection is checked on real files for UPX only.** UPX-packed PE and ELF files are tested; MPRESS and the other packers (ASPack, Petite, PECompact, NsPack, VMProtect, Themida) are matched by section name and were never tried on a real packed file. ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))

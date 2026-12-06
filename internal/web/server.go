@@ -28,6 +28,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/anubhavg-icpl/cherry/internal/guestos"
+	"github.com/anubhavg-icpl/cherry/internal/guestscreen"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 )
 
@@ -56,7 +57,7 @@ type Classifier interface {
 	Classify(ctx context.Context, summary string) (malicious bool, explanation string, err error)
 }
 
-// Deps is everything New needs; all fields except Logf, Firewall and VNCAddr are required.
+// Deps is everything New needs; all fields except Logf, Firewall, VNCAddr and Screen are required.
 type Deps struct {
 	Cfg            config.Config
 	Store          *session.Store
@@ -68,6 +69,10 @@ type Deps struct {
 	// VNCAddr is the VM's VNC display ("127.0.0.1:5901"), bridged to the
 	// page at /api/vnc (#15); "" disables the Screen tab's connection.
 	VNCAddr string
+	// Screen, when set, is remote-guest mode (#40, #44): /api/vnc bridges to
+	// the screen server of the guest bound to the running session instead of
+	// VNCAddr, which is then ignored (screen.go). nil = hypervisor mode.
+	Screen *guestscreen.Dialer
 	// Firewall reports why the capture firewall is not in place (nil error =
 	// in place). A sample never runs without it (#23); nil skips the check.
 	Firewall func() error
@@ -99,6 +104,9 @@ type Server struct {
 
 	// screenshotEvery is a field (not a const) so tests can run the loop fast.
 	screenshotEvery time.Duration
+	// screenPoll is how often a remote screen relay checks that its run is
+	// still the running one (screen.go); a field so tests need not wait.
+	screenPoll time.Duration
 
 	// unit scales run limits (time.Second; tests shrink it); now is the clock.
 	unit time.Duration
@@ -123,7 +131,7 @@ func New(d Deps) *Server {
 	if d.Logf == nil {
 		d.Logf = func(string, ...any) {}
 	}
-	s := &Server{d: d, mux: http.NewServeMux(), screenshotEvery: 3 * time.Second, unit: time.Second, now: time.Now}
+	s := &Server{d: d, mux: http.NewServeMux(), screenshotEvery: 3 * time.Second, screenPoll: time.Second, unit: time.Second, now: time.Now}
 	s.life, s.endLife = context.WithCancel(context.Background())
 	sub, _ := fs.Sub(staticFS, "static")
 	s.mux.Handle("GET /", http.FileServerFS(sub))

@@ -439,6 +439,10 @@ func (s *Server) screenshotLoop(ctx context.Context, osName, dir string) {
 	defer s.loops.Done()
 	t := time.NewTicker(s.screenshotEvery)
 	defer t.Stop()
+	// A guest with no screen to give (remote mode, #40: a Linux image without
+	// a VNC server) fails identically on every tick for the whole run; say it
+	// once per cause, not every few seconds.
+	var lastFailure string
 	for first := true; ; first = false {
 		if !first {
 			select {
@@ -452,9 +456,13 @@ func (s *Server) screenshotLoop(ctx context.Context, osName, dir string) {
 			return
 		}
 		if err != nil {
-			s.d.Logf("web: screenshot: %v", err)
+			if msg := err.Error(); msg != lastFailure {
+				s.d.Logf("web: screenshot: %v", err)
+				lastFailure = msg
+			}
 			continue
 		}
+		lastFailure = ""
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			s.d.Logf("web: screenshot dir: %v", err)
 			continue

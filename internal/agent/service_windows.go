@@ -72,10 +72,16 @@ func RunAsService(name string, run func(ctx context.Context)) (handled bool, err
 // === install / uninstall ===
 
 // Install performs the full guest setup for the host at hostIP; home is the
-// profile whose Desktop receives samples.
-func Install(hostIP, home string) error {
+// profile whose Desktop receives samples. o's options are written into the
+// service's command line; with o.Screen a Windows Firewall rule admits the
+// host, and only the host, to the screen port (screen.go), and installing
+// again without it closes the port.
+func Install(hostIP, home string, o ServiceOptions) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return fmt.Errorf("install must run from an elevated (Administrator) prompt")
+	}
+	if o.Screen && o.ScreenPasswordFile != "" {
+		return fmt.Errorf("-screen and -screen-password-file are two ways to the same thing: pick one")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -104,7 +110,15 @@ func Install(hostIP, home string) error {
 		return fmt.Errorf("install host CA: %w", err)
 	}
 
-	args := []string{"run", "-host", hostIP, "-home", home}
+	fwHost := ""
+	if o.Screen {
+		fwHost = hostIP
+	}
+	if err := setScreenFirewall(fwHost); err != nil {
+		return err
+	}
+
+	args := append([]string{"run", "-host", hostIP, "-home", home}, o.Args()...)
 	if existed {
 		cfg, err := s.Config()
 		if err != nil {
@@ -144,6 +158,7 @@ func Uninstall() error {
 	if err := stopService(s); err != nil {
 		return err
 	}
+	removeScreenFirewall()
 	return s.Delete()
 }
 

@@ -27,8 +27,8 @@ func SystemSources() Sources {
 func RunAsService(string, func(ctx context.Context)) (bool, error) { return false, nil }
 
 // Install / Uninstall are Windows-only.
-func Install(string, string) error { return errNotWindows }
-func Uninstall() error             { return errNotWindows }
+func Install(string, string, ServiceOptions) error { return errNotWindows }
+func Uninstall() error                             { return errNotWindows }
 
 // DefaultHome is the user's home directory.
 func DefaultHome() string { h, _ := os.UserHomeDir(); return h }

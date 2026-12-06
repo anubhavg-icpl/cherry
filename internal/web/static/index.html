@@ -13,7 +13,7 @@
   #slider #row-net|proc|reg|file|http|dns|ids|config #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
   #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err
-  #iocs #ioc-defang #ioc-copy-all #c-iocs), .card, .card .tags .tag, #tree .node .lvl,
+  #iocs #ioc-defang #ioc-copy-all #c-iocs #vnc #vnc-status #vnc-why #vnc-connect #vnc-cad), .card, .card .tags .tag, #tree .node .lvl,
   #tree .node .chip[data-tech|data-family], #iocs .ioc[data-ioc=files|ips|domains|urls] li .v,
   .card .btns button order (Details, Ask AI, then a.dl Download on file cards) and
   [data-tab=run|activity|tree|matrix|iocs|screen] are driven by browser_test.go.
@@ -81,6 +81,8 @@ body { font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; backg
 .screen-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
 #vnc { display:block; max-width:100%; height:auto; background:#000; border:1px solid var(--line); outline:none; cursor:default; }
 #vnc:focus-visible { outline:3px solid var(--cherry); outline-offset:2px; }
+#vnc[hidden] { display:none; }  /* the id rule above sets display, which would beat the hidden attribute */
+.vnc-why { max-width:800px; margin:0 0 10px; padding:14px 16px; background:var(--sunk); border:1px solid var(--line); border-left:4px solid var(--cherry); border-radius:var(--r); color:var(--ink); }
 .tabs .count { font-size:12px; background:var(--sunk); color:var(--mute); border-radius:99px; padding:1px 8px; }
 main { padding:clamp(14px,3vw,28px); max-width:1500px; margin:0 auto; }
 [role=tabpanel][hidden] { display:none; }
@@ -388,6 +390,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
       <span id="vnc-status" role="status">Not connected.</span>
     </div>
     <p class="hint">Click the screen to use the VM's mouse and keyboard. While the screen has focus every key goes to the VM, Tab included: click outside it to get the keyboard back.</p>
+    <p class="vnc-why" id="vnc-why" role="status" hidden></p>
     <canvas id="vnc" width="800" height="600" tabindex="0" aria-label="VM screen. Keyboard and mouse input go to the VM while focused."></canvas>
   </section>
 </main>
@@ -437,14 +440,25 @@ tabs.forEach((b, i) => {
 
 // === VNC VIEWER (#15) ===
 // A minimal RFB 3.8 client (RFC 6143) over /api/vnc, which relays bytes to
-// the VM's loopback-only, passwordless VNC display (internal/web/vnc.go).
+// the VM's loopback-only, passwordless VNC display (internal/web/vnc.go) or,
+// for remote guests (#40, #44), to the guest's own screen server after the
+// host has authenticated to it (internal/web/screen.go): either way this
+// page is offered security type None and never sees a password.
 // Supports security type None, encodings Raw, CopyRect and DesktopSize
 // (QEMU sends nothing else when only these are offered), and pointer and
 // key events. Pixels go to the canvas via ImageData only; nothing from the
-// guest reaches the DOM as markup (the desktop name is shown via textContent).
+// guest reaches the DOM as markup (the desktop name and a refusal reason are
+// shown via textContent).
+// A remote guest runs malware, so its server is hostile: every size it sends
+// is bounded before anything is allocated or waited for (VNC_MAX_PIXELS is
+// internal/rfb.MaxPixels), or a guest could stall or exhaust this tab.
 const vnc = { ws: null, buf: new Uint8Array(0), st: "", rects: 0, w: 0, h: 0, buttons: 0 };
+const VNC_MAX_PIXELS = 16 << 20, VNC_MAX_TEXT = 1 << 20, VNC_MAX_NAME = 1024;
 const cv = $("vnc"), cx = cv.getContext("2d");
 function vncSay(t) { $("vnc-status").textContent = t; }
+// vncWhy replaces the canvas with the reason there is no screen, so an empty
+// black rectangle never stands in for an explanation; "" brings the canvas back.
+function vncWhy(t) { $("vnc-why").textContent = t; $("vnc-why").hidden = !t; cv.hidden = !!t; }
 function vncSend(bytes) { if (vnc.ws && vnc.ws.readyState === 1) vnc.ws.send(new Uint8Array(bytes)); }
 function u16(n) { return [(n >> 8) & 255, n & 255]; }
 function u32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
@@ -464,10 +478,12 @@ function vncConnect() {
   ws.onclose = () => {
     if (vnc.ws !== ws) return;
     vnc.ws = null; $("vnc-connect").textContent = "Connect"; $("vnc-cad").disabled = true;
-    if (vnc.st !== "failed") vncSay(vnc.st === "msg" ? "Disconnected." : "Not connected: the VM is not running.");
+    if (vnc.st === "failed") return;
+    if (vnc.st === "msg") { vncSay("Disconnected."); return; }  // the last picture stays up
+    vncSay("Not connected."); vncWhy("The VM is not running.");
   };
 }
-function vncFail(why) { vnc.st = "failed"; vncSay("Not connected: " + why); if (vnc.ws) vnc.ws.close(); }
+function vncFail(why) { vnc.st = "failed"; vncSay("Not connected."); vncWhy(why); if (vnc.ws) vnc.ws.close(); }
 function vncDisconnect() { if (vnc.ws) { vnc.st = "failed"; vncSay("Disconnected."); vnc.ws.close(); } }
 // vncStep consumes one protocol unit from vnc.buf; false = needs more bytes.
 function vncStep() {
@@ -482,7 +498,13 @@ function vncStep() {
   case "security": {
     if (b.length < 1) return false;
     const n = b[0];
-    if (n === 0) throw new Error("the VNC server refused the connection");
+    if (n === 0) {  // a refusal carries its reason (RFC 6143 7.1.2); the host words the ones it sends
+      if (b.length < 5) return false;
+      const rl = dv.getUint32(1);
+      if (rl > VNC_MAX_NAME) throw new Error("the VNC server refused the connection");
+      if (b.length < 5 + rl) return false;
+      throw new Error(new TextDecoder().decode(b.subarray(5, 5 + rl)) || "the VNC server refused the connection");
+    }
     if (b.length < 1 + n) return false;
     if (![...b.subarray(1, 1 + n)].includes(1)) throw new Error("the VNC display wants a password; Cherry's VMs have none");
     vncSend([1]); vnc.st = "secresult"; return take(1 + n);
@@ -494,6 +516,8 @@ function vncStep() {
   case "init": {
     if (b.length < 24) return false;
     const nl = dv.getUint32(20);
+    if (nl > VNC_MAX_NAME) throw new Error("the VNC server sent an oversized desktop name");
+    if (!vncSizeOK(dv.getUint16(0), dv.getUint16(2))) throw new Error("the VNC server announced a " + dv.getUint16(0) + "x" + dv.getUint16(2) + " screen");
     if (b.length < 24 + nl) return false;
     vncResize(dv.getUint16(0), dv.getUint16(2));
     // 32bpp true colour, little-endian, red<<16 green<<8 blue: bytes B,G,R,X.
@@ -501,6 +525,7 @@ function vncStep() {
     vncSend([2, 0, ...u16(3), ...u32(0), ...u32(1), ...u32(-223)]);  // Raw, CopyRect, DesktopSize
     vncUpdate(false);
     vncSay("Connected: " + new TextDecoder().decode(b.subarray(24, 24 + nl)));
+    vncWhy("");
     $("vnc-cad").disabled = false;
     vnc.st = "msg"; return take(24 + nl);
   }
@@ -510,13 +535,19 @@ function vncStep() {
     case 0: if (b.length < 4) return false; vnc.rects = dv.getUint16(2); vnc.st = "rect"; return take(4);
     case 1: { if (b.length < 6) return false; const n = 6 + 6 * dv.getUint16(4); return b.length >= n && take(n); }
     case 2: return take(1);
-    case 3: { if (b.length < 8) return false; const n = 8 + dv.getUint32(4); return b.length >= n && take(n); }
+    case 3: {
+      if (b.length < 8) return false;
+      if (dv.getUint32(4) > VNC_MAX_TEXT) throw new Error("the VNC server sent oversized clipboard text");
+      const n = 8 + dv.getUint32(4); return b.length >= n && take(n);
+    }
     default: throw new Error("unknown VNC message " + b[0]);
     }
   case "rect": {
     if (vnc.rects === 0) { vnc.st = "msg"; vncUpdate(true); return true; }
     if (b.length < 12) return false;
     const x = dv.getUint16(0), y = dv.getUint16(2), w = dv.getUint16(4), h = dv.getUint16(6), enc = dv.getInt32(8);
+    // DesktopSize rectangles carry the new size, not a position: every other kind must lie on the screen.
+    if (enc !== -223 && (x + w > vnc.w || y + h > vnc.h)) throw new Error("the VNC server sent a rectangle outside its screen");
     if (enc === 0) {
       const n = w * h * 4;
       if (b.length < 12 + n) return false;
@@ -529,15 +560,21 @@ function vncStep() {
     }
     if (enc === 1) {
       if (b.length < 16) return false;
-      if (w && h) cx.drawImage(cv, dv.getUint16(12), dv.getUint16(14), w, h, x, y, w, h);
+      const sx = dv.getUint16(12), sy = dv.getUint16(14);
+      if (sx + w > vnc.w || sy + h > vnc.h) throw new Error("the VNC server sent a copy from outside its screen");
+      if (w && h) cx.drawImage(cv, sx, sy, w, h, x, y, w, h);
       vnc.rects--; return take(16);
     }
-    if (enc === -223) { vncResize(w, h); vnc.rects--; return take(12); }
+    if (enc === -223) {
+      if (!vncSizeOK(w, h)) throw new Error("the VNC server announced a " + w + "x" + h + " screen");
+      vncResize(w, h); vnc.rects--; return take(12);
+    }
     throw new Error("unsupported VNC encoding " + enc);
   }
   }
   return false;
 }
+function vncSizeOK(w, h) { return w > 0 && h > 0 && w * h <= VNC_MAX_PIXELS; }
 function vncResize(w, h) { vnc.w = w; vnc.h = h; cv.width = w; cv.height = h; }
 function vncPointer(e) {
   if (vnc.st !== "msg") return;

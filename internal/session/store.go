@@ -65,6 +65,8 @@ type Store struct {
 	// One guest per session (guest.go): expect is the address the run was
 	// started for (zero = first claimer), guest the one bound to it.
 	expect, guest netip.Addr
+	// The bound guest's screen-server password (screen.go); memory only.
+	screen Secret
 }
 
 func NewStore(dir string) *Store { return &Store{dir: dir, now: time.Now} }
@@ -78,7 +80,7 @@ func (s *Store) Start() (string, error) {
 	defer s.mu.Unlock()
 	s.current = uuid.NewString()
 	s.active = true
-	s.expect, s.guest = netip.Addr{}, netip.Addr{} // a new session has no guest yet
+	s.expect, s.guest, s.screen = netip.Addr{}, netip.Addr{}, "" // a new session has no guest yet
 	return s.current, nil
 }
 
@@ -86,7 +88,7 @@ func (s *Store) Start() (string, error) {
 func (s *Store) Stop() {
 	s.mu.Lock()
 	s.active = false
-	s.expect, s.guest = netip.Addr{}, netip.Addr{} // the binding ends with the session
+	s.expect, s.guest, s.screen = netip.Addr{}, netip.Addr{}, "" // the binding ends with the session
 	s.mu.Unlock()
 }
 

@@ -26,10 +26,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | Path | Owns |
 |---|---|
 | `cmd/cherry` | host wiring, signal handling, `firewall` subcommand dispatch |
-| `cmd/cherry-agent` | guest CLI: `install`, `uninstall`, `run` (`-human=false` / `CHERRY_AGENT_HUMAN=0`); hidden `human` = the simulated user |
+| `cmd/cherry-agent` | guest CLI: `install`, `uninstall`, `run` (`-human=false` / `CHERRY_AGENT_HUMAN=0`; `-screen` or `-screen-password-file <abs path>` for remote guests' screens); hidden `human` = the simulated user, `screen` = the screen server |
 | `internal/config` | every path, port and env var (`MODEL`, `OLLAMA_URL`, `CHERRY_UI_ADDR`, `CHERRY_NO_BROWSER`) |
-| `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files; the session's one guest (`guest.go`) |
-| `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
+| `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files; the session's one guest (`guest.go`); the guest's screen password, memory only (`screen.go`) |
+| `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment); `POST /api/screen` carries a remote guest's screen password (`screen.go`) |
 | `internal/agent` | guest logic; OS code only in `*_windows.go` / `*_linux.go` behind `sources.go` interfaces; file scanner `files.go` (portable) |
 | `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
 | `internal/netguard` | listener filter: VM networks only on :8000 / :8080 / tcp :8053 |
@@ -46,26 +46,49 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `internal/agent/memdump*.go` | Windows and Linux process memory dumps for YARA in autorun sessions: target/region choice is pure (`memdump.go`; Linux maps plan `memdump_maps.go`), the reads in `memdump_windows.go` (Win32) / `memdump_linux.go` (`/proc/<pid>/mem`; dumps in `/var/lib/cherry-agent`, never a watched root); system dirs per OS (`memdumpSystemDirs`), `underDir` case-sensitive for `/` paths; timed rounds plus per-process early and WerFault-triggered crash dumps on one worker fed by the collectors through a non-blocking `memdumpTap`; Reason must stay one of the host's `dumpReasons` (`analysis/samplefile.go`); drop path `memory:<pid>:<image>` + a `memdump` event whose field names are a host contract (`TestMemdumpEventIsTheHostContract`) |
 | `internal/agent/human*.go` | Simulated user for autorun runs (anti-sandbox "is a human there" checks, e.g. LummaC2's cursor-angle test): portable motion model, button-caption rules and lifetime in `human.go`, Win32 start (console user's token, suspended, stdin pipe = lifetime) and input in `human_windows.go`. The helper's PID is in `Agent.hidden` from before it runs until after it stops: dropped from proc/proctree/exec reports and memdump targets (`targetRule.Hidden`), like the agent's own. Glide constants are what keep 50 ms steps under 30 degrees: `TestGlideLooksHumanToALummaStyleCheck` |
 | `internal/sample/autorun.go`, `internal/agent/autorun.go` | Auto-start: host picks the entry (`AutorunEntry`), `db/current.autorun` is rewritten or removed on EVERY run (never a stale start), served at GET /autorun only while a session runs; agent re-validates (`ValidEntry`) and starts it after the baselines as the home's owner |
-| `cmd/cherry/remote.go` | Remote guests (`CHERRY_REMOTE_*`): no VM layer, no revert, so one fresh guest per run is the infrastructure's job; firewall `-bridge` = guest-facing NIC |
+| `cmd/cherry/remote.go` | Remote guests (`CHERRY_REMOTE_*`): no VM layer, no revert, so one fresh guest per run is the infrastructure's job; firewall `-bridge` = guest-facing NIC; their screenshots come from the guest's own screen server (`Screenshot` -> `guestscreen.GrabPNG`; `screenFor` picks libvirt's VNC or the dialer) |
+| `internal/rfb` | RFB 3.7/3.8 (RFC 6143): the agent's screen server (`server.go`, Raw + DesktopSize, injected `FrameSource`/`InputSink`) and the host's client (`client.go`). VNC Authentication ONLY: security type None is never offered or accepted (`rfb.go` has the DES-challenge reasoning). Hostile-guest bounds (`MaxPixels`, rect and string limits) are in the client |
+| `internal/guestscreen` | the host's one door to a remote guest's screen: `Dialer` dials only (session-bound guest, `config.ScreenPort`), inside the guest nets, with the in-memory password; `Open` (the Screen tab), `GrabPNG` (replay), `Explain` (why there is no screen). Used by `web/screen.go` and `cmd/cherry/remote.go` |
+| `internal/agent/screen*.go`, `console_windows.go` | The screen server for remote guests: supervision, password, report, helper protocol, password-file mode in `screen.go` (portable, tested); key/button translation in `screen_keys.go`; GDI capture + SendInput + firewall rule in `screen_windows.go` (compiles and vets for windows, NEVER run on a real Windows guest); the console-user launcher shared with `human_windows.go` in `console_windows.go`. `screen_inproc.go` is for tests of other packages only |
 | `internal/export` | STIX 2.1 bundle and MISP event from the analysis View (`?format=stix|misp`), hand-written JSON (no STIX lib); ids are UUIDv5 under `cherryNS`: never change it. `Collect` is also the UI IOCs tab (`web/iocs.go`) and the HTML report IOC section: never extract IOCs a second way (configuration C2 hosts come from `Card.Config`, re-validated: public addresses and strict hostnames only). `Defang` is the one defang rule |
 | `internal/ids` | Suricata (`suricata -r`, separate process, GPL-2.0) over a finished run's PCAP with `rules/suricata`; one host-written `ids` event per run via `Store.AppendTo`, placed by each alert's packet time (`analysis/ids.go`) |
 | `internal/yarascan` | YARA-X `yr` as a subprocess: compile `rules/yara` once, scan each new drop AND each file of the submitted sample (`web/samplefiles.go`, host-written `samplefile` events); matches become host-written `yara` events joined by SHA-256 onto file, samplefile and guest `memdump` cards (`analysis/yara.go`, `analysis/samplefile.go`); a family rule (CAPE `cape_type`) alone is malicious |
 | `internal/malcfg` | malware configuration extractors (#39, Remcos only): stdlib, hostile input, everything capped, panics recovered. `Scanner` is the LAST scan hook (`cmd/cherry`): it reads each stored PE file (the sample's files and the guest's drops), and a memory dump only for a family YARA named (`Named`, so the order in `scanDrops` matters). A configuration is a host-written `malconfig` event (listed in `guestapi.hostOnly`) -> a card in the `config` lane (`analysis/malconfig.go`, scores nothing) -> C2 hosts in `export.Collect` through `Card.Config`. Format knowledge comes from PUBLISHED research only, cited by URL in each extractor's header; never read or copy GPL decoders (CAPE, RATDecoders) |
-| `internal/pcap` | per-run packet capture on the VM's vnetN (never the bridge: br_netfilter rewrites there, see `vm.Manager.Iface`) via `dumpcap` (separate process, GPL-2.0: never link it); leaves out agent <-> host traffic |
+| `internal/pcap` | per-run packet capture on the VM's vnetN (never the bridge: br_netfilter rewrites there, see `vm.Manager.Iface`) via `dumpcap` (separate process, GPL-2.0: never link it); leaves out agent <-> host traffic and, in remote mode, the host's connections to the guest's screen port (`ScreenPort`) |
 | `internal/runurl` | the one URL check for URL runs (host and agent; it becomes a guest command-line arg) |
 | `internal/staticinfo` | PE/ELF static info of each new submitted file (stdlib only, hostile input: recovers, caps counts/strings, bounded work); host-written `static` event from `web/samplefiles.go`, joined by SHA-256 like capa (`analysis/static.go`); packer hints tag T1027.002 (weight 2); `upx.go` holds the "UPX!" search windows, set from the real UPX output in `testdata/` (its README says how it was made; `upx_test.go` reads it). `ordinals.go` and `ordinals_oleaut32.go` are pefile's FROZEN imphash tables: never edit them; `TestImphashOrdinalTablesAreTheFrozenPefileTables` pins every entry, `TestImphashMatchesPefileIncludingWinsockOrdinals` and `TestImphashMatchesPefileForOleaut32OrdinalImports` pin pefile's hash |
 | `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted); `Each` streams the entries, under the same bounds, to `web/samplefiles.go`, which stores them via `guestapi.StoreDrop` (the one writer of drops dirs) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`; Linux loader rules in `stager.go` over `cmdchain.go`, a bounded shell-line reader); per-process tree marks scored like the verdict, attributed only by the PID an event names (`proctags.go`, `Card.PID`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |
-| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root). `qemu_test.go` drives a real QEMU's VNC through the Screen tab (runs when qemu + /dev/kvm exist). `vm_test.go` (opt-in, `CHERRY_VM_E2E=1`) is a real Debian guest end to end; its TestMain doubles as the guestfwd relay |
+| `internal/e2e` | whole-stack tests; `browser_test.go` drives the real UI in headless Chromium through the API to the real agent loop (fakes: libvirt, Windows OS readings, LLM). Skips without Chromium; `CHERRY_E2E_ARTIFACTS=dir` saves step screenshots. `linux_test.go` runs the REAL Linux agent on the host (live /proc, TCP table; autostart files under a temp root). `qemu_test.go` drives a real QEMU's VNC through the Screen tab (runs when qemu + /dev/kvm exist). `remote_screen_test.go` drives a remote guest's Screen tab and replay screenshots through the real agent loop, guest API, host relay and browser (a fake desktop answers; skips without Chromium). `vm_test.go` (opt-in, `CHERRY_VM_E2E=1`) is a real Debian guest end to end; its TestMain doubles as the guestfwd relay |
 
 ## Landmines
 
 - **`/api/vnc` is the sandbox's keyboard and mouse**: the VNC display has no
   password and listens on 127.0.0.1 only (`vm/xmlgen.go`); the bridge's
   same-origin check (`web/vnc.go`) is what stops other web pages driving it.
-  `TestVNCRefusesOtherOrigins` guards it.
+  `TestVNCRefusesOtherOrigins` guards it. In remote mode the same endpoint
+  relays a guest's screen (`web/screen.go`): the page still speaks security
+  None to the host, which authenticates to the guest itself, so the same
+  check guards both (`TestRemoteScreenRefusesOtherOrigins`).
+- **The host dials a remote guest's screen only through `guestscreen.Dialer`**:
+  the session-bound guest on `config.ScreenPort`, inside the guest nets, never
+  an address from a request, the page or the guest (SSRF; the guest reports a
+  password and nothing else). `TestDialsOnlyTheBoundGuestOnTheScreenPort` and
+  `TestRemoteScreenDialsOnlyTheBoundGuestWhateverTheRequestSays` guard it.
+- **The screen password lives in memory only** (`session.Secret`, prints and
+  marshals as `[redacted]`): never an event, a log line, argv, an env var or the
+  browser. The agent's helper gets it on stdin; no log, helper line or error text
+  may carry it (`TestScreenPasswordIsNeverInTheAgentsLog` and siblings). rfb never
+  speaks or accepts security None (`TestServerOffersOnlyPasswordAuthAndHangsUpOnNone`).
+- **Helper protocol** (`agent/screen.go`): stdin = one password line, EOF = exit;
+  stdout lines `ready` (listening: only then is the password reported) and `input`
+  (announced BEFORE the injection, at most 4/s); everything else is log text and
+  `lineWriter` flattens its newlines so it cannot forge those two lines.
+- **Screen and simulated user share one desktop**: analyst input is relayed
+  (`Yielder`) so `human.go` stands still 20 s after the last sign; it must not
+  click dialogs meanwhile (`TestHumanDoesNotClickDialogButtonsDuringAYield`).
 - **Offline runs depend on the VM's snapshot**: the `<filterref>` must be in
   the domain XML when the clean snapshot is taken (a revert restores the
   XML). `Manager.Run` refuses an offline run on a VM without it and leaves

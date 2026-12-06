@@ -14,6 +14,9 @@
 //     reached from a browser.
 //   - Frames to the browser are binary; one relay per connection, closed
 //     with the other side.
+//
+// Remote guests have no hypervisor display: handleVNC hands the same
+// same-origin WebSocket to screen.go instead.
 package web
 
 import (
@@ -27,7 +30,11 @@ import (
 )
 
 func (s *Server) handleVNC(w http.ResponseWriter, r *http.Request) {
-	if s.d.VNCAddr == "" {
+	relay := s.relayVNC
+	switch {
+	case s.d.Screen != nil: // remote guests: screen.go; VNCAddr plays no part
+		relay = s.relayGuestScreen
+	case s.d.VNCAddr == "":
 		writeErr(w, 404, "no VNC display configured")
 		return
 	}
@@ -40,7 +47,7 @@ func (s *Server) handleVNC(w http.ResponseWriter, r *http.Request) {
 			cfg.Origin = o
 			return nil
 		},
-		Handler: s.relayVNC,
+		Handler: relay,
 	}.ServeHTTP(w, r)
 }
 

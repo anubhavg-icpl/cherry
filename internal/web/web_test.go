@@ -36,6 +36,7 @@ type fakeVM struct {
 	stopGate           chan struct{} // if set, Stop blocks until closed
 	viewerGate         chan struct{}
 	setupErr           error
+	shotErr            func(call int32) error // if set, decides whether Screenshot call n fails
 }
 
 func (f *fakeVM) Setup(os, iso, ip string) (string, error) {
@@ -51,8 +52,16 @@ func (f *fakeVM) Run(_ string, off bool) error {
 	f.offline.Store(off)
 	return nil
 }
-func (f *fakeVM) Screenshot(string) ([]byte, error) { f.shots.Add(1); return []byte("png"), nil }
-func (f *fakeVM) HostIP(string) string              { return "10.0.0.1" }
+func (f *fakeVM) Screenshot(string) ([]byte, error) {
+	n := f.shots.Add(1)
+	if f.shotErr != nil {
+		if err := f.shotErr(n); err != nil {
+			return nil, err
+		}
+	}
+	return []byte("png"), nil
+}
+func (f *fakeVM) HostIP(string) string { return "10.0.0.1" }
 func (f *fakeVM) Stop(string) error {
 	f.stops.Add(1)
 	if f.stopGate != nil {

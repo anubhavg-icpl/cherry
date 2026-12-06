@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +22,33 @@ func TestFilterLeavesOutOnlyAgentTraffic(t *testing.T) {
 	want := "not ((tcp port 8000 and host 192.168.222.1) or (tcp port 8000 and host 192.168.223.1))"
 	if got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// Remote mode: the host's own connections to the guest's screen server are
+// Cherry's, not the sample's. Left in, desktop frames (megabytes a second)
+// fill the capture's size bound and feed Suricata a flood that is not the
+// sample's. Only the host's address is matched: the sample's own traffic to
+// other hosts on that port stays in.
+func TestScreenServerTrafficIsLeftOutOfTheCapture(t *testing.T) {
+	hosts := []netip.Prefix{netip.MustParsePrefix("10.77.2.1/24")}
+	got := Filter(hosts, 8000, netip.MustParseAddr("10.77.2.10"), 5900)
+	want := "host 10.77.2.10 and not ((tcp port 8000 and host 10.77.2.1) or (tcp port 5900 and host 10.77.2.1))"
+	if got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if got := Filter(hosts, 8000, netip.Addr{}); got != "not ((tcp port 8000 and host 10.77.2.1))" {
+		t.Errorf("without a screen port the filter changed: %q", got)
+	}
+	// What Record hands to dumpcap, from a Recorder as cmd/cherry builds it
+	// for remote guests and for libvirt.
+	rec := Recorder{GuestPort: 8000, HostIPs: func() []netip.Prefix { return hosts }, Guest: netip.MustParseAddr("10.77.2.10"), ScreenPort: 5900}
+	if got := rec.filter(); got != want {
+		t.Errorf("Recorder.filter() = %q\nwant %q", got, want)
+	}
+	rec.ScreenPort = 0
+	if got := rec.filter(); strings.Contains(got, "5900") {
+		t.Errorf("a libvirt Recorder leaves out port 5900: %q", got)
 	}
 }
 

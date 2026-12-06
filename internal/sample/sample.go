@@ -2,8 +2,9 @@
 // every file inside it, the IOCs a report needs (#21).
 //
 // Invariants:
-//   - Nothing is extracted to disk or executed; entries are streamed through
-//     the hashes only.
+//   - Nothing is extracted to disk or executed here; entries are streamed
+//     through the hashes, or (Each) to a caller: internal/web stores them
+//     content-addressed in the session's drops so YARA scans the sample.
 //   - The archive is attacker-supplied: entry count and the bytes hashed per
 //     entry are bounded (a zip bomb yields a Truncated entry, not an
 //     exhausted host). A file that is not a readable zip still gets its own
@@ -96,6 +97,45 @@ func Describe(path, name string) (Info, error) {
 		info.Files = append(info.Files, fe)
 	}
 	return info, nil
+}
+
+// Each streams the sample's files to fn, under the same bounds as Describe:
+// at most MaxEntries entries (directories skipped) and MaxEntryBytes read
+// from each; an entry that cannot be opened (encrypted, unsupported method)
+// is skipped. A file that is not a readable zip is one file, named name.
+// fn's error stops the walk and is returned. Nothing touches the disk here.
+func Each(f *os.File, name string, fn func(entry string, r io.Reader) error) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(f, fi.Size())
+	if err != nil {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return fn(name, io.LimitReader(f, MaxEntryBytes))
+	}
+	n := 0
+	for _, e := range zr.File {
+		if e.FileInfo().IsDir() {
+			continue
+		}
+		if n == MaxEntries {
+			break
+		}
+		n++
+		rc, err := e.Open()
+		if err != nil {
+			continue
+		}
+		err = fn(e.Name, io.LimitReader(rc, MaxEntryBytes))
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // hashAll hashes r (at most limit bytes, -1 = all).

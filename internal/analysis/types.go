@@ -25,7 +25,8 @@ type Card struct {
 	Summary string `json:"summary"` // "key: value\n" lines sent to the AI verdict
 	Tags    []Tag  `json:"tags"`    // ATT&CK techniques with evidence (attack.go); never null
 	// Download is the SHA-256 of host-stored content for this card (file
-	// cards whose bytes the guest uploaded, #18); "" = nothing to download.
+	// cards whose bytes the guest uploaded, #18, memory dumps, and the
+	// submitted sample's files, samplefile.go); "" = nothing to download.
 	Download string `json:"download,omitempty"`
 	// Yara: the analyst's YARA rules that matched this file's content (#31).
 	Yara []YaraMatch `json:"yara,omitempty"`

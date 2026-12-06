@@ -78,6 +78,10 @@ type Deps struct {
 	// what it finds in session id. Called once PCAP returns; ctx ends when
 	// the Server closes. nil = no post-run analysis.
 	AfterPCAP func(ctx context.Context, id, path string)
+	// ScanFile scans one of the submitted sample's files, stored at path
+	// in session id's drops (samplefiles.go), and records what it finds
+	// there: the same hook as guestapi.Server.ScanDrop. nil = not scanned.
+	ScanFile func(id, path, sha256 string)
 }
 
 // Server implements http.Handler.

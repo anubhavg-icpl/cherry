@@ -10,6 +10,11 @@
 //
 // Same content twice is stored once (content-addressed) but recorded each
 // time, since the paths differ.
+//
+// StoreDrop is the one way bytes enter a session's drops dir: the guest's
+// uploads here and the host's copy of the submitted sample's files
+// (internal/web, "samplefile" events) both go through it, under one lock,
+// so a quota check and a write never interleave between the two.
 package guestapi
 
 import (
@@ -17,11 +22,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
@@ -30,11 +37,70 @@ const (
 	MaxDropTotal = 512 << 20
 )
 
+var (
+	ErrDropTooLarge = errors.New("file too large")
+	ErrDropQuota    = errors.New("drop quota for this session is used up")
+	errDropRead     = errors.New("upload interrupted")
+)
+
+// dropMu serialises StoreDrop across every caller and session: the
+// per-session caps are check-then-write, and the guest API and the web
+// server write the same dirs.
+var dropMu sync.Mutex
+
 // DropEvent is the recorded shape (wire contract with internal/analysis).
 type DropEvent struct {
 	SHA256 string `json:"SHA256"`
 	Size   int64  `json:"Size"`
 	Path   string `json:"Path"`
+}
+
+// Stored is one file StoreDrop kept.
+type Stored struct {
+	Path   string // dir/<SHA256>
+	SHA256 string // lower-case hex, computed by the host while streaming
+	Size   int64
+	Fresh  bool // this content was not stored before: scan it
+}
+
+// StoreDrop streams r into dir under its SHA-256, within MaxDrop and the
+// session's quota (MaxDropFiles, MaxDropTotal). Errors: ErrDropTooLarge
+// (nothing kept), ErrDropQuota, a wrapped read error, or a filesystem error.
+func StoreDrop(dir string, r io.Reader) (Stored, error) {
+	dropMu.Lock()
+	defer dropMu.Unlock()
+	files, total := dirUsage(dir)
+	if files >= MaxDropFiles || total >= MaxDropTotal {
+		return Stored{}, ErrDropQuota
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Stored{}, err
+	}
+	tmp, err := os.CreateTemp(dir, "drop-*.part")
+	if err != nil {
+		return Stored{}, err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	h := sha256.New()
+	limit := min(int64(MaxDrop), MaxDropTotal-total)
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, limit+1)) // +1: tells "exactly limit" from "more"
+	tmp.Close()
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig) || err == nil && n > limit:
+		return Stored{}, ErrDropTooLarge
+	case err != nil:
+		return Stored{}, fmt.Errorf("%w: %v", errDropRead, err)
+	}
+	st := Stored{SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}
+	st.Path = filepath.Join(dir, st.SHA256)
+	if _, err := os.Stat(st.Path); errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(tmp.Name(), st.Path); err != nil {
+			return Stored{}, err
+		}
+		st.Fresh = true
+	}
+	return st, nil
 }
 
 func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
@@ -52,54 +118,28 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	if len(guestPath) > 4096 {
 		guestPath = guestPath[:4096]
 	}
-	s.dropMu.Lock()
-	defer s.dropMu.Unlock()
-	dir := s.DropsDir(id)
-	files, total := dirUsage(dir)
-	if files >= MaxDropFiles || total >= MaxDropTotal {
-		http.Error(w, "drop quota for this session is used up", http.StatusInsufficientStorage)
+	st, err := StoreDrop(s.DropsDir(id), http.MaxBytesReader(w, r.Body, MaxDrop+1))
+	switch {
+	case errors.Is(err, ErrDropQuota):
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
 		return
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	case errors.Is(err, ErrDropTooLarge):
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return
+	case errors.Is(err, errDropRead):
+		http.Error(w, "upload interrupted", http.StatusBadRequest)
+		return
+	case err != nil:
 		s.fail(w, err)
 		return
 	}
-	tmp, err := os.CreateTemp(dir, "drop-*.part")
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	h := sha256.New()
-	limit := min(int64(MaxDrop), MaxDropTotal-total)
-	n, err := io.Copy(io.MultiWriter(tmp, h), http.MaxBytesReader(w, r.Body, limit))
-	tmp.Close()
-	if err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, "upload interrupted", http.StatusBadRequest)
-		}
-		return
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	final := filepath.Join(dir, sum)
-	fresh := false
-	if _, err := os.Stat(final); errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(tmp.Name(), final); err != nil {
-			s.fail(w, err)
-			return
-		}
-		fresh = true
-	}
-	b, _ := json.Marshal(DropEvent{SHA256: sum, Size: n, Path: guestPath})
+	b, _ := json.Marshal(DropEvent{SHA256: st.SHA256, Size: st.Size, Path: guestPath})
 	if _, err := s.Store.Append("drop", b); err != nil {
 		s.fail(w, err)
 		return
 	}
-	if fresh && s.ScanDrop != nil {
-		s.ScanDrop(final, sum) // after "drop" is recorded, so a match never precedes its file
+	if st.Fresh && s.ScanDrop != nil {
+		s.ScanDrop(id, st.Path, st.SHA256) // after "drop" is recorded, so a match never precedes its file
 	}
 	text(w, []byte("Data received"))
 }

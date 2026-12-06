@@ -44,6 +44,11 @@ type Match struct {
 	Tags        []string `json:"tags,omitempty"`
 	Description string   `json:"description,omitempty"` // the rule's meta "description", if any
 	Author      string   `json:"author,omitempty"`
+	// Family: the malware family the rule names, from CAPE's meta
+	// cape_type = "<Family> Payload" (the " Payload" dropped). Such rules
+	// identify one family, so analysis.withYaraVerdict weighs one alone as
+	// malicious. "" = a generic rule. Added later: old events lack it.
+	Family string `json:"family,omitempty"`
 }
 
 // Scanner scans with compiled rules.
@@ -123,6 +128,8 @@ func parse(out []byte) ([]Match, error) {
 					m.Description = v
 				case "author":
 					m.Author = v
+				case "cape_type":
+					m.Family = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), " Payload"))
 				}
 			}
 			ms = append(ms, m)

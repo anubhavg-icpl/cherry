@@ -29,6 +29,8 @@ func fixture() analysis.View {
 		File: []analysis.Card{
 			{Detail: []analysis.KV{kv("Path", `C:\Users\a\AppData\Roaming\upd.dll`)}, Download: h3, Tags: tag("T1547.001")},
 			{Detail: []analysis.KV{kv("Path", "/tmp/gone")}, Download: ""}, // deleted: no content
+			// a memory dump's hash is on no disk: not a dropped-file IOC
+			{Title: analysis.TitleMemdump, Detail: []analysis.KV{kv("Path", `C:\x\asyncrat.exe`)}, Download: strings.Repeat("4", 64)},
 		},
 		Net: []analysis.Card{
 			{Detail: []analysis.KV{kv("Remote address", "93.184.215.14")}},

@@ -93,7 +93,7 @@ func TestEachNewDropIsScannedOnce(t *testing.T) {
 	st := session.NewStore(filepath.Join(dir, "sessions"))
 	var scanned []string
 	s := &Server{Store: st, DropsDir: func(id string) string { return filepath.Join(dir, "drops", id) },
-		ScanDrop: func(path, sha string) {
+		ScanDrop: func(_, path, sha string) {
 			b, _ := os.ReadFile(path)
 			evs, _ := st.Load(mustCurrent(st))
 			if sum(b) != sha || len(evs) == 0 || evs[len(evs)-1].Type != "drop" {

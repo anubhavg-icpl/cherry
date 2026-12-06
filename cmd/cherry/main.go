@@ -97,7 +97,10 @@ func run(root string) error {
 		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(), Autorun: cfg.CurrentAutorun(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir, Logf: log.Printf,
 	}
-	guest.ScanDrop = scanDrops(yaraScanner(cfg, store), capaQueue(ctx, store))
+	// The same scanners see the guest's drops and the submitted sample's own
+	// files (web/samplefiles.go), each recording into the session it names.
+	scan := scanDrops(yaraScanner(cfg, store), capaQueue(ctx, store))
+	guest.ScanDrop = scan
 	// Only record while a session runs: installs and idle guests also
 	// browse and resolve (Windows Update), and that noise belongs to no session.
 	record := func(typ string, data []byte) error {
@@ -133,7 +136,7 @@ func run(root string) error {
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
-		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store),
+		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store), ScanFile: scan,
 	})
 	defer ui.Close()
 	// Offline runs (#34): the proxy and DNS recorder answer the guest themselves
@@ -234,14 +237,10 @@ func serve(name string, s *http.Server) error {
 	return nil
 }
 
-// checkRequirements fails fast on what Cherry cannot run without, before
-// anything binds a port, and returns warnings for what only degrades it.
-// qemu-img ships with qemu (already needed to run VMs); vncviewer is only the
-// optional live display (screenshots come from libvirt); the agent is only
-// needed when installing a guest.
-// scanDrops runs every configured scanner on a newly stored drop.
-func scanDrops(scanners ...func(path, sum string)) func(path, sum string) {
-	var on []func(path, sum string)
+// scanDrops runs every configured scanner on a newly stored file: a guest
+// drop or one of the submitted sample's files.
+func scanDrops(scanners ...func(id, path, sum string)) func(id, path, sum string) {
+	var on []func(id, path, sum string)
 	for _, s := range scanners {
 		if s != nil {
 			on = append(on, s)
@@ -250,17 +249,17 @@ func scanDrops(scanners ...func(path, sum string)) func(path, sum string) {
 	if len(on) == 0 {
 		return nil
 	}
-	return func(path, sum string) {
+	return func(id, path, sum string) {
 		for _, s := range on {
-			s(path, sum)
+			s(id, path, sum)
 		}
 	}
 }
 
 // capaQueue returns the drop hook that queues dropped PE/ELF files for
 // Mandiant's capa (#33), recording each result as a "capa" event in the
-// session that dropped it; nil when capa is not on PATH.
-func capaQueue(ctx context.Context, store *session.Store) func(path, sum string) {
+// session it names; nil when capa is not on PATH.
+func capaQueue(ctx context.Context, store *session.Store) func(id, path, sum string) {
 	exe, err := exec.LookPath("capa")
 	if err != nil {
 		log.Printf("warning: capa not on PATH: dropped executables are not analysed for capabilities")
@@ -279,8 +278,7 @@ func capaQueue(ctx context.Context, store *session.Store) func(path, sum string)
 			log.Printf("capa: record %s: %v", sum, err)
 		}
 	}, log.Printf)
-	return func(path, sum string) {
-		id, _ := store.Current()
+	return func(id, path, sum string) {
 		q.Enqueue(id, path, sum)
 	}
 }
@@ -288,7 +286,7 @@ func capaQueue(ctx context.Context, store *session.Store) func(path, sum string)
 // yaraScanner compiles the analyst's rules (config.YaraDir) with YARA-X's
 // `yr` and returns the drop hook that records matches as "yara" events
 // (#31); nil when yr or rules are missing (logged, runs work without).
-func yaraScanner(cfg config.Config, store *session.Store) func(path, sum string) {
+func yaraScanner(cfg config.Config, store *session.Store) func(id, path, sum string) {
 	exe, err := exec.LookPath("yr")
 	if err != nil {
 		log.Printf("warning: yr (YARA-X) not on PATH: dropped files are not scanned with YARA")
@@ -307,7 +305,7 @@ func yaraScanner(cfg config.Config, store *session.Store) func(path, sum string)
 	}
 	log.Printf("YARA: %d rule files compiled from %s", n, cfg.YaraDir())
 	sc := yarascan.Scanner{Exe: exe, Compiled: cfg.YaraCompiled()}
-	return func(path, sum string) {
+	return func(id, path, sum string) {
 		ms, err := sc.Scan(context.Background(), path)
 		if err != nil {
 			log.Printf("yara: %s: %v", sum, err)
@@ -320,7 +318,7 @@ func yaraScanner(cfg config.Config, store *session.Store) func(path, sum string)
 			SHA256  string
 			Matches []yarascan.Match
 		}{sum, ms})
-		if _, err := store.Append("yara", b); err != nil {
+		if err := store.AppendTo(id, "yara", b); err != nil {
 			log.Printf("yara: record %s: %v", sum, err)
 		}
 	}
@@ -364,7 +362,12 @@ func idsPass(cfg config.Config, store *session.Store) func(context.Context, stri
 	}
 }
 
-// checkRequirements: remote (remote guests) skips what only the VM layer
+// checkRequirements fails fast on what Cherry cannot run without, before
+// anything binds a port, and returns warnings for what only degrades it.
+// qemu-img ships with qemu (already needed to run VMs); vncviewer is only the
+// optional live display (screenshots come from libvirt); the agent is only
+// needed when installing a guest.
+// remote (remote guests) skips what only the VM layer
 // needs (qemu-img, vncviewer); found missing on the first cloud lab host.
 func checkRequirements(cfg config.Config, lookPath func(string) (string, error), remote bool) (warnings []string, err error) {
 	if _, err := lookPath("qemu-img"); err != nil && !remote {

@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/anubhavg-icpl/cherry/internal/session"
 )
@@ -47,11 +46,10 @@ type Server struct {
 	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
 	DropsDir       func(session string) string        // config.DropsDir; nil refuses drops
 	// ScanDrop scans a newly stored drop (#31: YARA) and records what it
-	// finds; called once per distinct content, before the reply. nil = none.
-	ScanDrop func(path, sha256 string)
+	// finds in session id; called once per distinct content, before the
+	// reply. nil = none.
+	ScanDrop func(id, path, sha256 string)
 	Logf     func(string, ...any)
-
-	dropMu sync.Mutex // one drop at a time: the per-session caps are check-then-write
 }
 
 func (s *Server) Handler() http.Handler {

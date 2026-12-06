@@ -420,10 +420,11 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	if err1 != nil || err2 != nil {
 		t.Fatalf("export link: %v %v", err1, err2)
 	}
-	// The page starts the sample by default; the line says so.
+	// The page starts the sample by default; the line says so, and names
+	// the guest the session was bound to (session/guest.go).
 	sid, auto, ok2 := strings.Cut(sid, " · started ")
 	_, hash, ok := strings.Cut(sid, " · SHA-256 ")
-	if !ok || !ok2 || len(hash) != 64 || auto != "evil.exe automatically" {
+	if !ok || !ok2 || len(hash) != 64 || auto != "evil.exe automatically · guest 127.0.0.1" {
 		t.Fatalf("sample line %q, autorun %q", sid, auto)
 	}
 	rres, err := http.Get(uiSrv.URL + href)
@@ -602,7 +603,7 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		t.Fatal("the agent never opened the submitted URL")
 	}
 	if err := chromedp.Do(bctx, tab("activity"),
-		waitJS(`document.getElementById("sample-id").textContent === "URL run · `+phish+`"`)); err != nil {
+		waitJS(`document.getElementById("sample-id").textContent === "URL run · `+phish+` · guest 127.0.0.1"`)); err != nil {
 		t.Fatalf("URL run not shown on Activity: %v (%q)", err, text("sample-id"))
 	}
 	if r := must(http.Post(uiSrv.URL+"/api/stop", "application/json", strings.NewReader(`{"os":"win10"}`))); r.StatusCode != 200 {

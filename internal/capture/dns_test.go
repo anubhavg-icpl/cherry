@@ -266,3 +266,31 @@ func TestOfflineRunSinkholesLookupsToTheHost(t *testing.T) {
 		t.Fatalf("recorded %+v", evs)
 	}
 }
+
+// One guest per session (session/guest.go): another guest's lookups are
+// answered but not recorded into the running session. The second guest
+// sends from 127.0.0.2 (Linux routes all of 127/8 to loopback).
+func TestSecondGuestsLookupsAreAnsweredButNotRecorded(t *testing.T) {
+	rec := &dnsRecorder{}
+	udp, _ := startDNS(t, &DNSProxy{Upstream: allowAll(fakeResolver(t)), Sink: rec.sink,
+		Records: func(c netip.Addr) bool { return c == netip.MustParseAddr("127.0.0.1") }})
+	ask := func(from, name string) {
+		c, err := net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(from)}, net.UDPAddrFromAddrPort(netip.MustParseAddrPort(udp)))
+		if err != nil {
+			t.Skipf("cannot send from %s here: %v", from, err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		c.Write(query(name, 7))
+		buf := make([]byte, 512)
+		n, err := c.Read(buf)
+		if err != nil || len(respOf(t, buf[:n]).Answers) == 0 {
+			t.Fatalf("%s got no answer: %v", from, err)
+		}
+	}
+	ask("127.0.0.2", "other.test.")
+	ask("127.0.0.1", "mine.test.")
+	if evs := rec.all(); len(evs) != 1 || evs[0].Name != "mine.test" {
+		t.Fatalf("recorded %+v, want only the session guest's lookup", evs)
+	}
+}

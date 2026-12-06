@@ -19,6 +19,10 @@
 //   - Offline runs (#34): when Offline reports true, nothing is dialled; every
 //     request is recorded as usual and answered here with a small HTML page
 //     (offlineReply), so the sample sees a working internet that goes nowhere.
+//   - One guest per session (session/guest.go): when Records is set, a
+//     request is recorded only if its client (the guest; REDIRECT keeps the
+//     source address) is the running session's guest. Others are still
+//     relayed, just kept out of the session.
 //   - Upstream TLS is NOT verified: the goal is to observe what the malware
 //     sends, including to self-signed C2 hosts, and to relay whatever answers.
 package capture
@@ -66,6 +70,10 @@ type Proxy struct {
 	// Offline, when it reports true, answers every request here instead of
 	// relaying it (#34). Read per connection. nil = never.
 	Offline func() bool
+
+	// Records reports whether a client's requests belong in the running
+	// session (session.Store.Records). nil = every client's.
+	Records func(client netip.Addr) bool
 }
 
 func NewProxy(ca *CA, sink Sink) *Proxy { return &Proxy{ca: ca, sink: sink} }
@@ -306,11 +314,19 @@ func (p *Proxy) capture(next http.Handler, scheme string) http.Handler {
 			Headers map[string]string
 			Body    string
 		}{u.String(), r.Method, hdr, strings.ToValidUTF8(string(prefix), "")})
-		if err == nil && p.sink != nil {
+		if err == nil && p.sink != nil && p.records(r.RemoteAddr) {
 			_ = p.sink("httpdump", ev) // best-effort by contract
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (p *Proxy) records(remote string) bool {
+	if p.Records == nil {
+		return true
+	}
+	ap, err := netip.ParseAddrPort(remote)
+	return err == nil && p.Records(ap.Addr().Unmap())
 }
 
 // oneConnListener lets http.Server serve exactly one pre-accepted conn and

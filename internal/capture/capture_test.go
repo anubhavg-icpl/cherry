@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -344,5 +345,41 @@ func TestOfflineRunAnswersHereAndNeverDialsOut(t *testing.T) {
 	offline.Store(false)
 	if _, body := get(); body != "real" || hits.Load() != 1 {
 		t.Fatalf("online again: %q, %d upstream hits", body, hits.Load())
+	}
+}
+
+// One guest per session (session/guest.go): another guest on a shared
+// guest network is still relayed, but its requests stay out of the
+// running session. The second guest dials from 127.0.0.2 (Linux routes
+// all of 127/8 to loopback).
+func TestSecondGuestsHTTPIsRelayedButNotRecorded(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("real")) }))
+	defer up.Close()
+	rec := &recorder{}
+	addr, _ := startProxyWith(t, rec.sink, func(p *Proxy) {
+		p.AllowPrivate = true
+		p.Records = func(c netip.Addr) bool { return c == netip.MustParseAddr("127.0.0.1") }
+	})
+	get := func(from string) string {
+		d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}}
+		c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, n, addr)
+		}}}
+		resp, err := c.Get("http://" + up.Listener.Addr().String() + "/from-" + from)
+		if err != nil {
+			t.Skipf("cannot dial from %s here: %v", from, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if got := get("127.0.0.2"); got != "real" {
+		t.Fatalf("second guest was not relayed: %q", got)
+	}
+	if got := get("127.0.0.1"); got != "real" {
+		t.Fatalf("session guest: %q", got)
+	}
+	if e := rec.only(t); !strings.HasSuffix(e.Url, "/from-127.0.0.1") {
+		t.Fatalf("recorded %s, want only the session guest's request", e.Url)
 	}
 }

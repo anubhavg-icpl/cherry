@@ -24,6 +24,31 @@ func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
 	return ts, st, dir
 }
 
+// startClaimed starts a session and claims it for the test client
+// (127.0.0.1) by polling /currentsession first, as the agent does.
+func startClaimed(t *testing.T, ts *httptest.Server, st *session.Store) string {
+	t.Helper()
+	id, err := st.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, body := get(t, ts.URL+"/currentsession"); body != id {
+		t.Fatalf("claim: /currentsession = %q, want %q", body, id)
+	}
+	return id
+}
+
+// fromGuest drops the host's "guest" binding record (session/guest.go).
+func fromGuest(evs []session.Event) []session.Event {
+	var out []session.Event
+	for _, e := range evs {
+		if e.Type != "guest" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func get(t *testing.T, url string) (int, string) {
 	t.Helper()
 	res, err := http.Get(url)
@@ -92,7 +117,7 @@ func TestAgentExeMissingIs404ThenServed(t *testing.T) {
 // Python appended events keyed by unix seconds and lost any two in the same second.
 func TestTwoPostsInSameSecondAreBothKept(t *testing.T) {
 	ts, st, _ := newServer(t)
-	id, _ := st.Start()
+	id := startClaimed(t, ts, st)
 	for _, body := range []string{`{"a":1}`, `[{"b":2}]`} {
 		res, err := http.Post(ts.URL+"/api/post/net", "application/json", strings.NewReader(body))
 		if err != nil {
@@ -105,6 +130,7 @@ func TestTwoPostsInSameSecondAreBothKept(t *testing.T) {
 		}
 	}
 	evs, err := st.Load(id)
+	evs = fromGuest(evs)
 	if err != nil || len(evs) != 2 || evs[0].Type != "net" {
 		t.Fatalf("events = %+v, err %v", evs, err)
 	}
@@ -125,7 +151,7 @@ func TestPostOutsideAnActiveSessionDoesNotAlterAnyRecord(t *testing.T) {
 	if code := post(); code != http.StatusConflict {
 		t.Fatalf("post before any session: %d, want 409", code)
 	}
-	id, _ := st.Start()
+	id := startClaimed(t, ts, st)
 	if code := post(); code != 200 {
 		t.Fatalf("post during session: %d", code)
 	}
@@ -133,7 +159,7 @@ func TestPostOutsideAnActiveSessionDoesNotAlterAnyRecord(t *testing.T) {
 	if code := post(); code != http.StatusConflict {
 		t.Fatalf("post after stop: %d, want 409", code)
 	}
-	if evs, _ := st.Load(id); len(evs) != 1 {
+	if evs, _ := st.Load(id); len(fromGuest(evs)) != 1 {
 		t.Fatalf("stopped session has %d events, want 1", len(evs))
 	}
 	if st.LastSeen().IsZero() {
@@ -164,7 +190,7 @@ func TestCACertIsServedAsDERAnd404WhenAbsent(t *testing.T) {
 // Python crashed the handler thread (no reply) on bad JSON.
 func TestInvalidJSONPostIs400NotACrash(t *testing.T) {
 	ts, st, _ := newServer(t)
-	st.Start()
+	startClaimed(t, ts, st)
 	res, err := http.Post(ts.URL+"/api/post/net", "application/json", strings.NewReader("{nope"))
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +239,7 @@ func TestAutorunIsServedOnlyDuringASession(t *testing.T) {
 	if code, _ := get(t, ts.URL+"/autorun"); code != 404 {
 		t.Fatalf("no session: %d", code)
 	}
-	st.Start()
+	startClaimed(t, ts, st)
 	if code, body := get(t, ts.URL+"/autorun"); code != 200 || body != "payload.exe" {
 		t.Fatalf("autorun: %d %q", code, body)
 	}

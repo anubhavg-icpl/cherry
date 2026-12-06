@@ -19,6 +19,10 @@
 //     os and sample) arms a timer that stops the run through stopRun, the
 //     same path as the Stop button. The timer is bound to its session id so a
 //     stale timer can never stop a later run.
+//   - One guest per session (session/guest.go): an optional "guest" form
+//     field (an address inside a guest network, before the sample) makes
+//     only that guest able to claim the run; without it the first guest to
+//     poll claims it, which is all a libvirt run (one VM) needs.
 //   - The sample's own files are stored and scanned after the run starts,
 //     in the background (samplefiles.go); a URL run has none.
 package web
@@ -30,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,7 +95,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "failed to start VM: "+err.Error())
 		return
 	}
-	id, err := s.d.Store.Start()
+	id, err := s.d.Store.StartFor(q.Guest)
 	if err != nil {
 		go s.d.VM.Stop(osName) // don't leave a VM running that has no session
 		writeErr(w, 500, "could not start session: "+err.Error())
@@ -163,6 +168,7 @@ type runReq struct {
 	URL     string        // a URL run's URL (#19; "" on a file run)
 	Offline bool          // fake internet (#34): nothing leaves the VM network
 	Autorun string        // "" none, "1" pick the entry, else the entry's name
+	Guest   netip.Addr    // the only guest that may claim the run; zero = the first to poll
 }
 
 // receiveUpload streams the multipart body and returns the validated request:
@@ -217,6 +223,15 @@ func (s *Server) receiveUpload(r *http.Request) (runReq, error) {
 				}
 				q.Autorun = v
 			}
+		case "guest":
+			b, _ := io.ReadAll(io.LimitReader(part, 64))
+			if v := strings.TrimSpace(string(b)); v != "" {
+				g, err := s.guestAddr(v)
+				if err != nil {
+					return bad("guest: %v", err)
+				}
+				q.Guest = g
+			}
 		case "url":
 			if !validOS(q.OS) {
 				return bad("unsupported os (send os before url)")
@@ -245,6 +260,24 @@ func (s *Server) receiveUpload(r *http.Request) (runReq, error) {
 			return q, nil
 		}
 	}
+}
+
+// guestAddr validates a run's named guest: an IP address inside one of
+// the guest networks and not the host's own address there.
+func (s *Server) guestAddr(v string) (netip.Addr, error) {
+	g, err := netip.ParseAddr(v)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%q is not an IP address", v)
+	}
+	g = g.Unmap()
+	if s.d.GuestNets != nil {
+		for _, p := range s.d.GuestNets() {
+			if p.Contains(g) && g != p.Addr() {
+				return g, nil
+			}
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("%s is not a guest address on a guest network", g)
 }
 
 // armTimerLocked (re)starts the auto-stop timer for session id at

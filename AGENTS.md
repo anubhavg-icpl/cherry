@@ -27,7 +27,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `cmd/cherry` | host wiring, signal handling, `firewall` subcommand dispatch |
 | `cmd/cherry-agent` | guest CLI: `install`, `uninstall`, `run` |
 | `internal/config` | every path, port and env var (`MODEL`, `OLLAMA_URL`, `CHERRY_UI_ADDR`, `CHERRY_NO_BROWSER`) |
-| `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files |
+| `internal/session` | session lifecycle + `db/sessions/<uuid>.jsonl`; the ONLY writer of session files; the session's one guest (`guest.go`) |
 | `internal/guestapi` | `:8000` API the agent talks to (wire contract in its doc comment) |
 | `internal/agent` | guest logic; OS code only in `*_windows.go` / `*_linux.go` behind `sources.go` interfaces; file scanner `files.go` (portable) |
 | `internal/guestos` | the one list of guest OS names (win10/11, linux-deb/rpm); vm, web and the UI's `#os` follow it |
@@ -79,6 +79,14 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
   written" (`analysis.regCard`). Keep both sides in step.
 - **The Linux agent skips kernel threads** (kthreadd's children): kworkers
   rename themselves constantly and flooded the process feed.
+- **One guest per session** (`session/guest.go`): the first guest address to
+  GET /currentsession, /download or /url claims the run (or only the one
+  the Run form names); every other address is refused by the guest API and
+  not recorded by the proxy/DNS (`Store.Records`). The address is
+  `r.RemoteAddr`, so never put a proxy in front of :8000. Guest posts go
+  through `Store.AppendFrom`, never `Append`. A run without a named guest
+  still PCAPs the whole remote NIC (`internal/pcap`). Guarded by
+  `TestSecondGuestCannotJoinARunningSession` and its siblings.
 - **Guest API and proxy accept only guest -> host traffic** (`internal/netguard`):
   they listen on all addresses but close any connection that is not from a VM
   network to the host's address on it (`vm.Manager.GuestNets`). Tests that

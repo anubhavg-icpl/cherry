@@ -11,6 +11,13 @@
 //   - The agent's own reports (guest <-> host on the guest API port) are
 //     left out by the capture filter: they are Cherry's telemetry, not the
 //     sample's traffic, and proctree posts would dominate the file.
+//   - One guest per session (session/guest.go): with Guest set (a run that
+//     named its guest), only that guest's packets are kept. Without it the
+//     capture is the whole interface, which with libvirt is the run's one
+//     VM (vnetN) but in remote mode is the shared guest-facing NIC: there,
+//     other guests' packets are in the PCAP (and Suricata's alerts over
+//     it). The guest that claims an unnamed run is learnt only after
+//     dumpcap has started, so it cannot be filtered on.
 //   - The file is bounded (maxKB): the guest runs malware that can flood.
 //   - Stopping sends SIGINT, which makes dumpcap flush and close the file;
 //     a SIGKILL would truncate the last block.
@@ -37,19 +44,25 @@ type Recorder struct {
 	Iface     string                // the running VM's host interface (vm.Manager.Iface)
 	GuestPort int                   // the agent's API port, left out of the capture
 	HostIPs   func() []netip.Prefix // the host's addresses on the VM networks (vm.Manager.GuestNets)
+	Guest     netip.Addr            // the run's named guest; zero = every host on Iface
 }
 
 // Filter is the capture filter (pcap-filter(7)) leaving out agent <-> host
-// traffic on the guest API port. Empty when there is nothing to leave out.
-func Filter(hosts []netip.Prefix, guestPort int) string {
+// traffic on the guest API port and, when guest is valid, every packet
+// that is not guest's. Empty when there is nothing to leave out.
+func Filter(hosts []netip.Prefix, guestPort int, guest netip.Addr) string {
 	var parts []string
 	for _, h := range hosts {
 		parts = append(parts, fmt.Sprintf("(tcp port %d and host %s)", guestPort, h.Addr()))
 	}
-	if len(parts) == 0 {
-		return ""
+	var f []string
+	if guest.IsValid() {
+		f = append(f, "host "+guest.Unmap().String())
 	}
-	return "not (" + strings.Join(parts, " or ") + ")"
+	if len(parts) > 0 {
+		f = append(f, "not ("+strings.Join(parts, " or ")+")")
+	}
+	return strings.Join(f, " and ")
 }
 
 // Record writes the interface's packets to path (pcapng) until ctx ends, then
@@ -63,7 +76,7 @@ func (r Recorder) Record(ctx context.Context, path string) error {
 	if r.HostIPs != nil {
 		hosts = r.HostIPs()
 	}
-	if f := Filter(hosts, r.GuestPort); f != "" {
+	if f := Filter(hosts, r.GuestPort, r.Guest); f != "" {
 		args = append(args, "-f", f)
 	}
 	cmd := exec.CommandContext(ctx, r.Exe, args...)

@@ -34,6 +34,15 @@ func netEv(ts int64, remote string, host string) session.Event {
 	return ev(ts, "net", `{"RemoteAddress":`+remote+`,"RemotePort":443,"HostName":`+host+`,"OwningProcessName":"x.exe"}`)
 }
 
+// The host's "guest" binding record (session/guest.go) names who ran the
+// session; it is not activity, so it makes no card and moves no verdict.
+func TestGuestBindingIsShownNotTakenForGuestActivity(t *testing.T) {
+	v := enricher(t).Build([]session.Event{ev(1000, "guest", `{"IP":"10.77.2.10"}`)}, 0)
+	if v.Guest != "10.77.2.10" || len(v.Proc)+len(v.Net)+len(v.File)+len(v.DNS)+len(v.HTTP)+len(v.Reg) != 0 || v.Verdict.Level != "none" {
+		t.Fatalf("view: guest %q, verdict %q, cards %+v", v.Guest, v.Verdict.Level, v)
+	}
+}
+
 func TestProctreePIDReadFromPidField(t *testing.T) {
 	v := enricher(t).Build([]session.Event{
 		ev(500, "proctree", `[]`), // empty baseline so the node below is not hidden

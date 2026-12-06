@@ -56,5 +56,6 @@ type View struct {
 	Tree     []ProcNode      `json:"tree"`
 	Matrix   []MatrixColumn  `json:"matrix"`           // ATT&CK by tactic over this view's cards (#32, matrix.go)
 	Sample   json.RawMessage `json:"sample,omitempty"` // sample.Info recorded by the host at run start
+	Guest    string          `json:"guest,omitempty"`  // the guest address the session was bound to (session/guest.go)
 	Verdict  Verdict         `json:"verdict"`          // over the cards in this view (so it follows the replay slider)
 }

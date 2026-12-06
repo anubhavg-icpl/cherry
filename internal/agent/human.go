@@ -29,8 +29,14 @@
 //     ...; never No/Cancel/Don't/Deny) of dialogs (#32770) and of the
 //     sample's own windows, occasionally clicks the bare desktop, and
 //     scrolls a little.
-//   - steps aside for 20 s whenever someone else moves the cursor (the
-//     analyst on the Screen tab): this is an interactive sandbox.
+//   - steps aside while the analyst drives the desktop (this is an
+//     interactive sandbox): no cursor move, scroll, click or dialog button
+//     until humanYield after the analyst's LAST sign. Two signs count: the
+//     cursor is not where the helper left it (a local mouse, or the screen
+//     server's pointer events), and a byte on the helper's stdin, which the
+//     agent writes when the screen server (screen.go) injected any input at
+//     all: that is what covers keyboard-only typing, a click without a
+//     move and the wheel, none of which the cursor shows.
 //   - can never outlive the session (humanLife): it exits at its -for
 //     deadline and as soon as its stdin pipe from the agent closes (the
 //     agent ended the session, or died).
@@ -45,12 +51,12 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"flag"
-	"io"
 	"math"
 	mrand "math/rand/v2"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -60,6 +66,12 @@ type HumanHelper interface {
 	PID() uint32
 	Stop() // ends it and waits for it (bounded); safe to call twice
 }
+
+// Yielder is implemented by a HumanHelper that can be told the analyst is
+// using the desktop (screen.go calls it when the screen server injected
+// input). Optional: a helper without it still yields to a moved cursor.
+// Yield must not block: the Windows helper's is one byte on its stdin pipe.
+type Yielder interface{ Yield() }
 
 // HumanStarter starts the helper for an autorun session whose samples are
 // in dir. It MUST call hide(pid) before the helper's first instruction runs
@@ -184,10 +196,22 @@ func RunHuman(args []string) error {
 	if err != nil {
 		return err
 	}
+	// stdin carries one byte per "the analyst is at the desktop" (Yielder);
+	// its EOF = the agent closed the pipe or exited.
 	var gone sync.Once
 	dead := make(chan struct{})
+	var analyst atomic.Int64 // unix nanoseconds of the newest byte; 0 = none yet
 	go func() {
-		io.Copy(io.Discard, os.Stdin) // the agent never writes: EOF = it closed the pipe or exited
+		buf := make([]byte, 64)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				analyst.Store(time.Now().UnixNano())
+			}
+			if err != nil {
+				break
+			}
+		}
 		gone.Do(func() { close(dead) })
 	}()
 	runHuman(humanLife{
@@ -199,6 +223,12 @@ func RunHuman(args []string) error {
 			default:
 				return true
 			}
+		},
+		analystAt: func() time.Time {
+			if ns := analyst.Load(); ns != 0 {
+				return time.Unix(0, ns)
+			}
+			return time.Time{}
 		},
 		now:   time.Now,
 		sleep: time.Sleep,
@@ -220,17 +250,27 @@ func newHumanRand() *mrand.Rand {
 type humanLife struct {
 	deadline    time.Time
 	parentAlive func() bool
-	now         func() time.Time
-	sleep       func(time.Duration)
+	// analystAt is when the agent last said the analyst used the desktop
+	// (the zero Time: never); nil = the agent never says.
+	analystAt func() time.Time
+	now       func() time.Time
+	sleep     func(time.Duration)
 }
 
 func (l humanLife) over() bool { return !l.now().Before(l.deadline) || !l.parentAlive() }
+
+func (l humanLife) analyst() time.Time {
+	if l.analystAt == nil {
+		return time.Time{}
+	}
+	return l.analystAt()
+}
 
 const (
 	humanTick      = 10 * time.Millisecond // how often the cursor moves during a glide
 	humanPauseStep = 50 * time.Millisecond // pause slice: the lifetime is rechecked this often
 	humanDialogGap = 2 * time.Second       // dialog scans at most this often
-	humanYield     = 20 * time.Second      // someone else moved the cursor: leave it alone this long
+	humanYield     = 20 * time.Second      // leave the desktop alone until this long after the analyst's last input
 	humanForeign   = 3                     // px the cursor may be off where we put it (DPI rounding)
 )
 
@@ -240,35 +280,50 @@ func runHuman(life humanLife, act humanActor, rng *mrand.Rand) {
 	if w < 64 || h < 64 {
 		return // no usable screen (no interactive desktop)
 	}
-	cx, cy := act.Cursor()
-	var nextDialogs time.Time
-	dialogs := func() {
-		if now := life.now(); !now.Before(nextDialogs) {
-			act.ClickDialogButtons()
-			nextDialogs = now.Add(humanDialogGap)
+	cx, cy := act.Cursor() // where the helper last put the cursor
+	var seen time.Time     // the newest analyst stamp already acted on
+	// handsOn: somebody else is using the desktop. Each sign is reported
+	// once (cx, cy and seen move on), so a yield is renewed only by NEW
+	// input, never by the cursor staying where the analyst left it.
+	handsOn := func() bool {
+		hit := false
+		if t := life.analyst(); t.After(seen) {
+			seen, hit = t, true
 		}
+		if x, y := act.Cursor(); abs(x-cx) > humanForeign || abs(y-cy) > humanForeign {
+			cx, cy, hit = x, y, true
+		}
+		return hit
 	}
-	wait := func(d time.Duration) bool {
-		end := life.now().Add(d)
-		for life.now().Before(end) {
+	// standAside leaves the desktop alone until humanYield after the
+	// analyst's LAST sign: no moves, no scrolls, no clicks, and above all no
+	// dialog buttons (the analyst may be reading, or typing into, the
+	// dialog). false = the helper's life is over.
+	standAside := func() bool {
+		until := life.now().Add(humanYield)
+		for life.now().Before(until) {
 			if life.over() {
 				return false
 			}
-			dialogs()
-			life.sleep(min(humanPauseStep, end.Sub(life.now())))
+			life.sleep(humanPauseStep)
+			if handsOn() {
+				until = life.now().Add(humanYield)
+			}
 		}
+		cx, cy = act.Cursor()
 		return !life.over()
 	}
+	var nextDialogs time.Time
 	for !life.over() {
 		g := newGlide(rng, pt{float64(cx), float64(cy)}, w, h)
 		start := life.now()
-		foreign := false
+		aside := false
 		for {
 			if life.over() {
 				return
 			}
-			if x, y := act.Cursor(); abs(x-cx) > humanForeign || abs(y-cy) > humanForeign {
-				foreign = true // the analyst has the mouse
+			if handsOn() {
+				aside = true
 				break
 			}
 			el := life.now().Sub(start)
@@ -279,24 +334,39 @@ func runHuman(life humanLife, act humanActor, rng *mrand.Rand) {
 			}
 			life.sleep(humanTick)
 		}
-		if foreign {
-			if !wait(humanYield) {
-				return
-			}
-			cx, cy = act.Cursor()
-			continue
+		if !aside {
+			// Re-checked before acting: a scroll or a click on the bare
+			// desktop would take the focus from whatever the analyst is
+			// typing into.
+			aside = handsOn()
 		}
-		switch r := rng.Float64(); {
-		case r < 0.2:
-			n := 1 + rng.IntN(3)
-			if rng.IntN(2) == 0 {
-				n = -n
+		if !aside {
+			switch r := rng.Float64(); {
+			case r < 0.2:
+				n := 1 + rng.IntN(3)
+				if rng.IntN(2) == 0 {
+					n = -n
+				}
+				act.Scroll(n)
+			case r < 0.3:
+				act.ClickDesktop()
 			}
-			act.Scroll(n)
-		case r < 0.3:
-			act.ClickDesktop()
+			for end := life.now().Add(humanPause(rng)); life.now().Before(end); {
+				if life.over() {
+					return
+				}
+				if handsOn() {
+					aside = true
+					break
+				}
+				if now := life.now(); !now.Before(nextDialogs) {
+					act.ClickDialogButtons()
+					nextDialogs = now.Add(humanDialogGap)
+				}
+				life.sleep(min(humanPauseStep, end.Sub(life.now())))
+			}
 		}
-		if !wait(humanPause(rng)) {
+		if aside && !standAside() {
 			return
 		}
 	}

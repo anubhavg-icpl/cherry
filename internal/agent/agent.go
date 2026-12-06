@@ -6,7 +6,8 @@
 // (sample zip) or, on a URL run, GET /url (openurl.go), POST JSON to
 // /api/post/<proctree|proc|reg|net|file|memdump>, POST
 // raw dropped-file bytes and process memory dumps to /api/drop (files.go,
-// memdump.go).
+// memdump.go), and, when installed with a screen option, POST
+// {"password"} to /api/screen (screen.go).
 //
 // Behaviour kept from the script on purpose: samples are only extracted, never
 // executed (the analyst launches them); a failed download or unzip does not
@@ -63,7 +64,14 @@ type Config struct {
 	// (human.go); nil = none. cmd/cherry-agent sets StartHuman unless
 	// disabled; tests leave it nil so no real cursor moves.
 	Human HumanStarter
-	Logf  func(string, ...any)
+	// Screen starts the built-in screen server for every session (screen.go;
+	// remote guests, #40, #44); nil = none. cmd/cherry-agent sets StartScreen
+	// when installed with -screen; tests leave it nil so no port opens.
+	Screen ScreenStarter
+	// ScreenPasswordFile: the image runs its own VNC server; report the
+	// password in this file every session (screen.go). Ignored when Screen is set.
+	ScreenPasswordFile string
+	Logf               func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
@@ -73,7 +81,10 @@ type Agent struct {
 	hostIP string
 	hc     *http.Client
 	upc    *http.Client // dropped-file uploads: up to dropMax bytes, so a longer timeout
-	hidden pidSet       // the agent's helper processes (human.go): never reported as the sample's
+	hidden pidSet       // the agent's helper processes (human.go, screen.go): never reported as the sample's
+
+	humanMu sync.Mutex
+	human   HumanHelper // the session's simulated user, if any: told when the analyst drives (screen.go)
 }
 
 func New(cfg Config) (*Agent, error) {
@@ -160,6 +171,12 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	var tap memdumpTap
 	var human HumanHelper
 	primed := a.startCollectors(cctx, &wg, &tap)
+	if a.cfg.Screen != nil || a.cfg.ScreenPasswordFile != "" {
+		// Any kind of run has a screen to show, so it starts with the
+		// session, not with the sample (screen.go).
+		wg.Add(1)
+		go func() { defer wg.Done(); a.runScreen(cctx) }()
+	}
 	if isURL {
 		// Only once every collector has its baseline: a browser started
 		// earlier would be part of the baseline and never reported.
@@ -183,8 +200,10 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 			// cursor is already moving when an evasive sample first looks;
 			// its PID is hidden before it runs (human.go).
 			human = a.startHuman()
+			a.setHuman(human)
 			started := a.startAutorun(auto)
 			if started == "" {
+				a.setHuman(nil)
 				a.stopHuman(human)
 				human = nil
 			} else if err == nil {
@@ -206,6 +225,7 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	}
 	stop()
 	wg.Wait()
+	a.setHuman(nil)
 	a.stopHuman(human) // collectors are stopped: unhiding its PID now reports nothing
 	// "end" round: only when the agent itself is stopping (service stop,
 	// guest shutdown) while the host still runs the session. When the HOST

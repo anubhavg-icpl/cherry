@@ -105,7 +105,10 @@ func handOverTo(dest string) error {
 
 // === install / uninstall ===
 
-func Install(hostIP, home string) error {
+func Install(hostIP, home string, o ServiceOptions) error {
+	if o.Screen { // first: a unit that could never start must not be half-installed, and this needs no root to say
+		return ErrNoBuiltinScreen
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("install must run as root (sudo)")
 	}
@@ -125,7 +128,7 @@ func Install(hostIP, home string) error {
 	if err := trustHostCALinux(fmt.Sprintf("http://%s:%d/ca.cer", hostIP, config.GuestPort)); err != nil {
 		return fmt.Errorf("install host CA: %w", err)
 	}
-	if err := os.WriteFile(linuxUnit, []byte(unitFile(bin, hostIP, home)), 0o644); err != nil {
+	if err := os.WriteFile(linuxUnit, []byte(unitFile(bin, hostIP, home, o)), 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", linuxService}, {"restart", linuxService}} {

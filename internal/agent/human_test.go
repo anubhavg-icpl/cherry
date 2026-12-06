@@ -161,6 +161,28 @@ type fakeDesk struct {
 	lastMove time.Time
 	jumpAt   time.Time // the analyst grabs the mouse at this time (zero: never)
 	jumped   bool
+	stamps   []time.Time // when the agent says the analyst used the desktop (keyboard, wheel, a click in place)
+	acts     []deskAct   // everything the helper did to the desktop, in order
+}
+
+// deskAct is one thing the helper did to the desktop: "move", "scroll",
+// "click" (the bare desktop) or "dialog" (a dialog-button scan).
+type deskAct struct {
+	what string
+	at   time.Time
+}
+
+func (d *fakeDesk) did(what string) { d.acts = append(d.acts, deskAct{what, d.now}) }
+
+// actsIn counts what the helper did in [from, to) after t0, by kind.
+func (d *fakeDesk) actsIn(t0 time.Time, from, to time.Duration) map[string]int {
+	out := map[string]int{}
+	for _, a := range d.acts {
+		if el := a.at.Sub(t0); el >= from && el < to {
+			out[a.what]++
+		}
+	}
+	return out
 }
 
 func (d *fakeDesk) Screen() (int, int) { return 1024, 768 }
@@ -171,13 +193,22 @@ func (d *fakeDesk) Cursor() (int, int) {
 	}
 	return d.x, d.y
 }
-func (d *fakeDesk) MoveTo(x, y int)         { d.x, d.y = x, y; d.moves++; d.lastMove = d.now }
-func (d *fakeDesk) Scroll(int)              {}
-func (d *fakeDesk) ClickDesktop()           {}
-func (d *fakeDesk) ClickDialogButtons() int { return 0 }
+func (d *fakeDesk) MoveTo(x, y int)         { d.x, d.y = x, y; d.moves++; d.lastMove = d.now; d.did("move") }
+func (d *fakeDesk) Scroll(int)              { d.did("scroll") }
+func (d *fakeDesk) ClickDesktop()           { d.did("click") }
+func (d *fakeDesk) ClickDialogButtons() int { d.did("dialog"); return 0 }
+func (d *fakeDesk) analystAt() time.Time {
+	var last time.Time
+	for _, s := range d.stamps {
+		if !s.After(d.now) && s.After(last) {
+			last = s
+		}
+	}
+	return last
+}
 func (d *fakeDesk) life(deadline time.Duration, alive func() bool) humanLife {
 	start := d.now
-	return humanLife{deadline: start.Add(deadline), parentAlive: alive,
+	return humanLife{deadline: start.Add(deadline), parentAlive: alive, analystAt: d.analystAt,
 		now: func() time.Time { return d.now }, sleep: func(s time.Duration) { d.now = d.now.Add(s) }}
 }
 
@@ -223,6 +254,49 @@ func TestHumanYieldsToTheAnalyst(t *testing.T) {
 	}
 	if first := movesAfterJump[0]; first < humanYield {
 		t.Fatalf("moved %v after the analyst took the mouse; want >= %v", first, humanYield)
+	}
+}
+
+// The cursor does not show everything an analyst does: typing, a click in
+// place and the wheel leave it where it was. The agent says so through the
+// helper's stdin (screen.go) and the helper then touches nothing, not the
+// cursor, not the bare desktop and not the dialog buttons, until humanYield
+// after the LAST input: every new input pushes that out again.
+func TestHumanStandsAsideWhileTheAnalystTypesAndNotJustWhileTheCursorMoves(t *testing.T) {
+	d := &fakeDesk{now: time.Unix(1e9, 0)}
+	t0 := d.now
+	for _, at := range []time.Duration{10 * time.Second, 25 * time.Second, 40 * time.Second} {
+		d.stamps = append(d.stamps, t0.Add(at)) // each within humanYield of the one before it
+	}
+	runHuman(d.life(150*time.Second, func() bool { return true }), d, mrand.New(mrand.NewPCG(11, 12)))
+
+	if before := d.actsIn(t0, 0, 10*time.Second); len(before) == 0 {
+		t.Fatal("never did anything before the analyst arrived")
+	}
+	// From the first input until humanYield after the last one (40 s + 20 s)
+	// the desktop is the analyst's. A tolerance of one pause slice covers
+	// the tick in which the input arrived.
+	if during := d.actsIn(t0, 10*time.Second+humanPauseStep, 40*time.Second+humanYield); len(during) != 0 {
+		t.Fatalf("acted on the desktop while the analyst was typing: %v", during)
+	}
+	if after := d.actsIn(t0, 40*time.Second+humanYield, 150*time.Second); len(after) == 0 {
+		t.Fatal("never resumed after the analyst stopped")
+	}
+}
+
+// A dialog on the screen is the analyst's to read or fill in while they are
+// driving; the helper only confirms dialogs nobody is looking at.
+func TestHumanDoesNotClickDialogButtonsDuringAYield(t *testing.T) {
+	d := &fakeDesk{now: time.Unix(1e9, 0)}
+	t0 := d.now
+	d.jumpAt = t0.Add(10 * time.Second)                                        // the analyst takes the mouse...
+	d.stamps = []time.Time{t0.Add(10 * time.Second), t0.Add(22 * time.Second)} // ...and keeps typing
+	runHuman(d.life(90*time.Second, func() bool { return true }), d, mrand.New(mrand.NewPCG(13, 14)))
+	if during := d.actsIn(t0, 10*time.Second+humanPauseStep, 22*time.Second+humanYield); len(during) != 0 {
+		t.Fatalf("acted during the yield: %v", during)
+	}
+	if after := d.actsIn(t0, 22*time.Second+humanYield, 90*time.Second); after["dialog"] == 0 {
+		t.Fatalf("never went back to confirming dialogs after the yield: %v", after)
 	}
 }
 

@@ -201,7 +201,7 @@ func TestPersistenceChangeBeyondExcerptIsStillReported(t *testing.T) {
 // The home path is user input landing in ExecStart: spaces, quotes and "%"
 // (a systemd specifier) must survive as one literal argument.
 func TestUnitFileQuotesHomeForSystemd(t *testing.T) {
-	u := unitFile("/usr/local/bin/cherry-agent", "192.168.222.1", `/home/a b/"q"%h`)
+	u := unitFile("/usr/local/bin/cherry-agent", "192.168.222.1", `/home/a b/"q"%h`, ServiceOptions{})
 	want := `ExecStart="/usr/local/bin/cherry-agent" "run" "-host" "192.168.222.1" "-home" "/home/a b/\"q\"%%h"`
 	if !strings.Contains(u, want+"\n") || !strings.Contains(u, "Restart=always") || !strings.Contains(u, "WantedBy=multi-user.target") {
 		t.Fatalf("unit:\n%s", u)
@@ -210,7 +210,7 @@ func TestUnitFileQuotesHomeForSystemd(t *testing.T) {
 		// Verify the syntax against a binary that exists here (it checks that too).
 		bin, _ := exec.LookPath("true")
 		f := filepath.Join(t.TempDir(), "cherry-agent.service")
-		os.WriteFile(f, []byte(unitFile(bin, "192.168.222.1", `/home/a b/"q"%h`)), 0o644)
+		os.WriteFile(f, []byte(unitFile(bin, "192.168.222.1", `/home/a b/"q"%h`, ServiceOptions{ScreenPasswordFile: "/etc/cherry/vnc password"})), 0o644)
 		if out, err := exec.Command("systemd-analyze", "verify", "--man=no", f).CombinedOutput(); err != nil && strings.Contains(string(out), "cherry-agent.service:") {
 			t.Fatalf("systemd-analyze verify: %s", out)
 		}

@@ -4,15 +4,11 @@
 // the motion model and the button rules).
 //
 // Starting (agent side, startHumanWindows): the agent is a SYSTEM service
-// in session 0, which has no access to the user's desktop. Like
-// explorerAsConsoleUser (openurl_windows.go) it takes the console user's
-// token and runs `cherry-agent human` with CreateProcessAsUser on
-// winsta0\default, CREATE_NO_WINDOW (the agent is a console binary: no
-// console window may pop up on the analyst's screen) and CREATE_SUSPENDED:
-// the PID is hidden from every collector BEFORE the helper runs. Its stdin
-// is the read end of a pipe whose write end only the agent holds (the
-// handle list makes that one handle the only one inherited): closing it,
-// or the agent dying, is the helper's EOF and it exits.
+// in session 0, which has no access to the user's desktop, so it runs
+// `cherry-agent human` in the console user's session (console_windows.go:
+// token, desktop, hidden PID, stdin pipe whose EOF is the helper's exit).
+// The same pipe carries one byte whenever the analyst used the desktop
+// through the screen server (winHuman.Yield, human.go Yielder).
 //
 // Acting (helper side, winActor): cursor moves are SendInput absolute moves
 // (real input: they update GetLastInputInfo, which SetCursorPos does not),
@@ -25,7 +21,6 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -41,110 +36,26 @@ func init() {
 
 // === starting the helper (agent side) ===
 
-type winHuman struct {
-	pid   uint32
-	proc  windows.Handle
-	pipeW windows.Handle // closing it is the helper's EOF
-	once  sync.Once
-}
+type winHuman struct{ c *consoleChild }
 
-func (h *winHuman) PID() uint32 { return h.pid }
+func (h *winHuman) PID() uint32 { return h.c.pid }
 
-// Stop closes the pipe (the helper exits by itself, within a tick), then
-// waits; a helper that has not exited after 3 s is terminated. The process
-// handle is closed LAST: until then its PID cannot be reused (human.go
-// stopHuman unhides it after Stop).
-func (h *winHuman) Stop() {
-	h.once.Do(func() {
-		windows.CloseHandle(h.pipeW)
-		if ev, _ := windows.WaitForSingleObject(h.proc, 3000); ev != windows.WAIT_OBJECT_0 {
-			windows.TerminateProcess(h.proc, 1)
-			windows.WaitForSingleObject(h.proc, 2000)
-		}
-		windows.CloseHandle(h.proc)
-	})
-}
+// Stop ends the helper (console_windows.go stop); human.go stopHuman unhides
+// its PID after it.
+func (h *winHuman) Stop() { h.c.stop() }
+
+// Yield tells the helper the analyst used the desktop: one byte on its stdin
+// (RunHuman reads them). Tiny and rare (screen.go rate-limits it), so it
+// never fills the pipe.
+func (h *winHuman) Yield() { h.c.write([]byte{'!'}) }
 
 func startHumanWindows(dir string, maxLife time.Duration, hide func(pid uint32)) (HumanHelper, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	// The user's token, as explorerAsConsoleUser takes it. Without one the
-	// agent runs by hand: fine in a user session, pointless in session 0
-	// (no interactive desktop to move a cursor on).
-	var tok windows.Token
-	if err := windows.WTSQueryUserToken(windows.WTSGetActiveConsoleSessionId(), &tok); err != nil {
-		var sid uint32
-		if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &sid) != nil || sid == 0 {
-			return nil, fmt.Errorf("no console user: %w", err)
-		}
-		tok = 0
-	} else {
-		defer tok.Close()
-	}
-	var env *uint16
-	if tok != 0 {
-		if err := windows.CreateEnvironmentBlock(&env, tok, false); err != nil {
-			return nil, err
-		}
-		defer windows.DestroyEnvironmentBlock(env)
-	}
 	// Paths hold no '"' (not a legal Windows file-name character).
-	cmdline, err := windows.UTF16PtrFromString(fmt.Sprintf(`"%s" human -for %s -dir "%s"`, exe, maxLife, dir))
+	c, err := startConsoleChild(fmt.Sprintf(`human -for %s -dir "%s"`, maxLife, dir), false, hide)
 	if err != nil {
 		return nil, err
 	}
-	var pipeR, pipeW windows.Handle
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
-	if err := windows.CreatePipe(&pipeR, &pipeW, &sa, 0); err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(pipeR) // the child has its own copy
-	ok := false
-	defer func() {
-		if !ok {
-			windows.CloseHandle(pipeW)
-		}
-	}()
-	if err := windows.SetHandleInformation(pipeW, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
-		return nil, err
-	}
-	attrs, err := windows.NewProcThreadAttributeList(1)
-	if err != nil {
-		return nil, err
-	}
-	defer attrs.Delete()
-	inherit := []windows.Handle{pipeR}
-	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&inherit[0]), unsafe.Sizeof(inherit[0])); err != nil {
-		return nil, err
-	}
-	desktop, _ := windows.UTF16PtrFromString(`winsta0\default`)
-	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
-	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Desktop = desktop
-	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdInput = pipeR
-	flags := uint32(windows.CREATE_UNICODE_ENVIRONMENT | windows.EXTENDED_STARTUPINFO_PRESENT |
-		windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW)
-	var pi windows.ProcessInformation
-	if tok != 0 {
-		err = windows.CreateProcessAsUser(tok, nil, cmdline, nil, nil, true, flags, env, nil, &si.StartupInfo, &pi)
-	} else {
-		err = windows.CreateProcess(nil, cmdline, nil, nil, true, flags, nil, nil, &si.StartupInfo, &pi)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(pi.Thread)
-	hide(pi.ProcessId)
-	if _, err := windows.ResumeThread(pi.Thread); err != nil {
-		windows.TerminateProcess(pi.Process, 1)
-		windows.CloseHandle(pi.Process)
-		return nil, err
-	}
-	ok = true
-	return &winHuman{pid: pi.ProcessId, proc: pi.Process, pipeW: pipeW}, nil
+	return &winHuman{c}, nil
 }
 
 // === acting (helper side) ===

@@ -34,8 +34,8 @@ func systemdQuote(s string) string {
 // unitFile is the agent's service. Restart=always: the agent is the only
 // capture channel, so a crash (or a sample killing it) must not end the run
 // silently. After=network-online: it polls the host from the first second.
-func unitFile(bin, host, home string) string {
-	args := []string{bin, "run", "-host", host, "-home", home}
+func unitFile(bin, host, home string, o ServiceOptions) string {
+	args := append([]string{bin, "run", "-host", host, "-home", home}, o.Args()...)
 	for i, a := range args {
 		args[i] = systemdQuote(a)
 	}

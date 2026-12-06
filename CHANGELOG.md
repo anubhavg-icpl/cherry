@@ -31,6 +31,17 @@ All notable changes to Cherry. The format follows
   on Windows, an exec on Linux). The host picks the entry (the only file,
   or the only program; otherwise the form names it) and serves it at
   GET /autorun only during the run; the session records it.
+- Process memory dumps on Windows guests, so YARA sees unpacked payloads:
+  packed samples hide their family from static rules (a lab run matched 2
+  of 12). In an autorun session the agent reads the memory of the sample's
+  process tree (including hollowed system binaries such as RegAsm.exe) and
+  of any other new process outside %SystemRoot% / Program Files, 30 s and
+  120 s after the start: executable regions first, then private heaps, at
+  most 32 MiB per process, 16 processes and 256 MiB per session, skipping
+  Windows' own modules. Each dump is uploaded as the drop
+  `memory:<pid>:<image>` and reported in a `memdump` event; unchanged
+  memory is sent once. A process that exits between two rounds is missed
+  (no termination hook).
 - Remote guests: with CHERRY_REMOTE_IFACE / CHERRY_REMOTE_NET /
   CHERRY_REMOTE_HOST_IP set, Cherry drives no VMs and analyses guests that
   already run elsewhere (cloud instances, one fresh guest per run); the

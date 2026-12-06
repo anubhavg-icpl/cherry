@@ -417,20 +417,6 @@ func (k *kernelTrace) event(r *eventRecord) {
 	}
 }
 
-// dosDevices maps each drive's NT device name to the drive (C: etc.).
-func dosDevices() map[string]string {
-	out := map[string]string{}
-	buf := make([]uint16, windows.MAX_PATH)
-	for c := 'A'; c <= 'Z'; c++ {
-		drive := string(c) + ":"
-		d, _ := windows.UTF16PtrFromString(drive)
-		if n, err := windows.QueryDosDevice(d, &buf[0], uint32(len(buf))); err == nil && n > 0 {
-			out[windows.UTF16ToString(buf)] = drive
-		}
-	}
-	return out
-}
-
 // etwExecs and etwFiles are the agent's ExecSource and FileWatch on Windows.
 type etwExecs struct{}
 type etwFiles struct{}

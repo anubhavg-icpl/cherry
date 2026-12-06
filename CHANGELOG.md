@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- capa (#33): every dropped PE or ELF is analysed by Mandiant's capa in
+  the background (one at a time, 3 minutes each at most). Its capabilities,
+  with their ATT&CK and MBC IDs, show on the file card ("Can") and in
+  Details, labelled static. They do not change the verdict or the ATT&CK
+  tab, which report what the sample did.
 - ATT&CK tab (#32): the session's techniques laid out by tactic, from
   MITRE ATT&CK Enterprise v20.1 (generated table, `go run
   ./internal/analysis/attackgen`); click one to see the events behind it.

@@ -210,10 +210,11 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	if len(events) == 0 {
 		return v
 	}
-	// "ids" events are written after the run (ids.go): they place no time.
+	// "ids" and "capa" events are written after the fact (ids.go, capa.go):
+	// they place no time.
 	first, last := int64(0), int64(0)
 	for _, ev := range events {
-		if ev.Type == "ids" {
+		if ev.Type == "ids" || ev.Type == "capa" {
 			continue
 		}
 		if first == 0 {
@@ -233,7 +234,15 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 	stored := map[string]bool{}
 	yara := map[string][]YaraMatch{}
 	var alerts []IDSAlert
+	capa := map[string][]CapaCapability{}
 	for _, ev := range events {
+		if ev.Type == "capa" { // about content, not time: never cut by the replay position
+			var c CapaEvent
+			if json.Unmarshal(ev.Data, &c) == nil && c.SHA256 != "" {
+				capa[c.SHA256] = c.Capabilities
+			}
+			continue
+		}
 		if ev.Type == "ids" { // by each alert's packet time, not the event's
 			var e IDSEvent
 			json.Unmarshal(ev.Data, &e)
@@ -273,7 +282,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			v.Sample = ev.Data
 			continue
 		}
-		if ev.Type == "yara" || ev.Type == "ids" { // host-written, handled above
+		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" { // host-written, handled above
 			continue
 		}
 		for _, o := range objects(ev.Data) {
@@ -304,6 +313,9 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 				}
 				if ms := yara[o.get("SHA256")]; len(ms) > 0 {
 					c = withYara(c, ms)
+				}
+				if cs := capa[o.get("SHA256")]; len(cs) > 0 {
+					c = withCapa(c, cs)
 				}
 				v.File = append(v.File, c)
 			case "httpdump":

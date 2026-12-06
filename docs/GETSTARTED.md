@@ -9,6 +9,10 @@ amd64). Everything is Go: the host (`cherry`) and the guest agent
 
 - Go 1.27+ and git
 - KVM, QEMU (provides `qemu-img`) and libvirt, running as the system daemon
+- Optional: Mandiant's capa (`capa` on PATH: the standalone binary from
+  https://github.com/mandiant/capa/releases; check its sha256 against the
+  release) to list what each dropped executable can do. It brings its own
+  rules; nothing to configure.
 - Optional: Suricata (`suricata` on PATH; 7 or newer, built from the
   signed release tarball at https://suricata.io/download/ if your distro's
   is old) to check every run's capture with IDS rules. Put `.rules` files

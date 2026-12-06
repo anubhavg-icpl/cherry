@@ -115,6 +115,7 @@ func TestRealCherryOnLibvirtEndToEnd(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "rules", "suricata", "local"), 0o755)
 	os.WriteFile(filepath.Join(root, "rules", "suricata", "local", "cherry.rules"), []byte(
 		`alert http any any -> any any (msg:"CHERRY E2E sample check-in"; flow:to_server; http.uri; content:"/cherry-http"; classtype:trojan-activity; sid:9003001; rev:1;)`+"\n"), 0o644)
+	_, capaErr := exec.LookPath("capa")
 	// #31: an analyst's YARA rule, for the TeamPCP dropper the sample drops.
 	// Cherry compiles rules/yara at startup when YARA-X's yr is on PATH.
 	_, yrErr := exec.LookPath("yr")
@@ -404,7 +405,8 @@ subprocess.Popen([pglog_path], start_new_session=True)
 		"    except Exception as e: print(u, e)\n" +
 		"s = socket.create_connection(('example.com', 80))\n" +
 		"time.sleep(600)\n"
-	script := "#!/bin/sh\ncd \"$HOME\"\n" + atomics + "mkdir -p \"$HOME/.config/autostart\"\n" +
+	// #33: a dropped ELF (the guest's own hostname binary) for capa.
+	script := "#!/bin/sh\ncd \"$HOME\"\n" + atomics + "cp \"$(command -v hostname)\" /tmp/cherry-stage2\n" + "mkdir -p \"$HOME/.config/autostart\"\n" +
 		"printf '%s' \"" + desktopEntry + "\" > \"$HOME/.config/autostart/updater.desktop\"\n" +
 		"exec python3 - \"$1\" <<'EOF'\n" + py + "EOF\n"
 	var zb bytes.Buffer
@@ -432,7 +434,11 @@ subprocess.Popen([pglog_path], start_new_session=True)
 		}
 		defer r.Body.Close()
 		v = analysis.View{}
-		return json.NewDecoder(r.Body).Decode(&v) == nil
+		b, _ := io.ReadAll(r.Body)
+		if artifacts != "" {
+			os.WriteFile(filepath.Join(artifacts, "view.json"), b, 0o644) // the last view, for a failed check
+		}
+		return json.Unmarshal(b, &v) == nil
 	}
 	// The revert restarted the VM's display: reconnect, and wait for the
 	// agent's first tree (the restored console is still logged in).
@@ -489,6 +495,15 @@ subprocess.Popen([pglog_path], start_new_session=True)
 			return has(v.File, func(c analysis.Card) bool {
 				return strings.HasSuffix(field(c, "Path"), "/sysmon.py") && len(c.Yara) > 0 && c.Yara[0].Rule == "TeamPCP_Sysmon_Dropper"
 			}) != nil && strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA TeamPCP_Sysmon_Dropper")
+		},
+		"capa on the dropped ELF": func() bool {
+			if capaErr != nil {
+				return true // no capa here
+			}
+			return has(v.File, func(c analysis.Card) bool {
+				can := c.Fields[len(c.Fields)-1] // on the card, not in Details (field reads Details)
+				return field(c, "Path") == "/tmp/cherry-stage2" && len(c.Capa) > 0 && can.Key == "Can" && strings.HasPrefix(can.Value, strconv.Itoa(len(c.Capa))+": ")
+			}) != nil
 		},
 		"T1543.002 second stage /tmp/pglog": func() bool {
 			return has(v.File, func(c analysis.Card) bool { return field(c, "Path") == "/tmp/pglog" && c.Download != "" }) != nil

@@ -32,6 +32,7 @@ import (
 
 	"github.com/anubhavg-icpl/cherry/internal/ai"
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
+	"github.com/anubhavg-icpl/cherry/internal/capa"
 	"github.com/anubhavg-icpl/cherry/internal/capture"
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/anubhavg-icpl/cherry/internal/firewall"
@@ -95,7 +96,7 @@ func run(root string) error {
 		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir, Logf: log.Printf,
 	}
-	guest.ScanDrop = yaraScanner(cfg, store)
+	guest.ScanDrop = scanDrops(yaraScanner(cfg, store), capaQueue(ctx, store))
 	// Only record while a session runs: installs and idle guests also
 	// browse and resolve (Windows Update), and that noise belongs to no session.
 	record := func(typ string, data []byte) error {
@@ -222,6 +223,52 @@ func serve(name string, s *http.Server) error {
 // qemu-img ships with qemu (already needed to run VMs); vncviewer is only the
 // optional live display (screenshots come from libvirt); the agent is only
 // needed when installing a guest.
+// scanDrops runs every configured scanner on a newly stored drop.
+func scanDrops(scanners ...func(path, sum string)) func(path, sum string) {
+	var on []func(path, sum string)
+	for _, s := range scanners {
+		if s != nil {
+			on = append(on, s)
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	return func(path, sum string) {
+		for _, s := range on {
+			s(path, sum)
+		}
+	}
+}
+
+// capaQueue returns the drop hook that queues dropped PE/ELF files for
+// Mandiant's capa (#33), recording each result as a "capa" event in the
+// session that dropped it; nil when capa is not on PATH.
+func capaQueue(ctx context.Context, store *session.Store) func(path, sum string) {
+	exe, err := exec.LookPath("capa")
+	if err != nil {
+		log.Printf("warning: capa not on PATH: dropped executables are not analysed for capabilities")
+		return nil
+	}
+	q := capa.NewQueue(ctx, capa.Runner{Exe: exe}, 64, func(id, sum string, caps []capa.Capability) {
+		log.Printf("capa: %s: %d capabilities", sum, len(caps))
+		if len(caps) == 0 {
+			return
+		}
+		b, _ := json.Marshal(struct {
+			SHA256       string
+			Capabilities []capa.Capability
+		}{sum, caps})
+		if err := store.AppendTo(id, "capa", b); err != nil {
+			log.Printf("capa: record %s: %v", sum, err)
+		}
+	}, log.Printf)
+	return func(path, sum string) {
+		id, _ := store.Current()
+		q.Enqueue(id, path, sum)
+	}
+}
+
 // yaraScanner compiles the analyst's rules (config.YaraDir) with YARA-X's
 // `yr` and returns the drop hook that records matches as "yara" events
 // (#31); nil when yr or rules are missing (logged, runs work without).

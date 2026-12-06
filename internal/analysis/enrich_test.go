@@ -394,3 +394,36 @@ func TestIDSAlertsArePlacedAtTheirPacketTime(t *testing.T) {
 		t.Fatalf("replay to 5 s: %+v %+v", early.IDS, early.Verdict)
 	}
 }
+
+// #33: capa's capabilities join the file card of that content at any
+// replay position, without stretching the session or moving the verdict.
+func TestCapaCapabilitiesDescribeTheFileNotTheRun(t *testing.T) {
+	h := strings.Repeat("ef", 32)
+	evs := []session.Event{
+		ev(1000, "file", `[{"Action":"created","Path":"/tmp/x.elf","Size":10,"SHA256":"`+h+`"}]`),
+		ev(4000, "proc", `[{"Pid":1,"Name":"sh"}]`),
+		ev(90000, "capa", `{"SHA256":"`+h+`","Capabilities":[{"name":"get hostname","namespace":"host-interaction/os/hostname","mbc":["C0001 Discovery::Hostname"]},{"name":"encrypt data using RC4 PRGA","attack":["T1027 Obfuscated Files or Information"]}]}`),
+	}
+	for _, until := range []int64{0, 2000} {
+		v := enricher(t).Build(evs, until)
+		if v.Duration != 3 || len(v.File) != 1 || len(v.File[0].Capa) != 2 {
+			t.Fatalf("until %d: duration %d, files %+v", until, v.Duration, v.File)
+		}
+		c := v.File[0]
+		if f := c.Fields[len(c.Fields)-1]; f.Key != "Can" || f.Value != "2: get hostname, encrypt data using RC4 PRGA" {
+			t.Fatalf("field: %+v", f)
+		}
+		var rows []string
+		for _, d := range c.Detail {
+			if strings.HasPrefix(d.Group, "Capabilities (capa") {
+				rows = append(rows, d.Key+"="+d.Value)
+			}
+		}
+		if strings.Join(rows, "|") != "get hostname=C0001 Discovery::Hostname|encrypt data using RC4 PRGA=T1027 Obfuscated Files or Information" {
+			t.Fatalf("details: %v", rows)
+		}
+		if v.Verdict.Level != "none" || len(c.Tags) != 0 {
+			t.Fatalf("static capability moved the verdict: %+v %+v", v.Verdict, c.Tags)
+		}
+	}
+}

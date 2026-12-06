@@ -29,6 +29,8 @@ type Card struct {
 	Download string `json:"download,omitempty"`
 	// Yara: the analyst's YARA rules that matched this file's content (#31).
 	Yara []YaraMatch `json:"yara,omitempty"`
+	// Capa: what this file's content can do, per capa (#33); static.
+	Capa []CapaCapability `json:"capa,omitempty"`
 }
 
 // ProcNode is one row of the flattened process tree (pre-order walk).

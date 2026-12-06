@@ -42,24 +42,31 @@ func readProcs(root string) ([]Proc, error) {
 		if err != nil || !e.IsDir() {
 			continue
 		}
-		dir := filepath.Join(root, e.Name())
-		stat, err := os.ReadFile(filepath.Join(dir, "stat"))
-		if err != nil {
-			continue // exited between ReadDir and here
+		if p, ok := readProc(root, uint32(pid)); ok {
+			out = append(out, p)
 		}
-		comm, ppid, ok := parseStat(stat)
-		if !ok || pid == kthreadd || ppid == kthreadd {
-			continue
-		}
-		p := Proc{PID: uint32(pid), PPID: ppid, Name: comm}
-		if exe, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
-			p.Path = exe
-			p.Name = filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
-		}
-		p.Cmdline = readCmdline(filepath.Join(dir, "cmdline"))
-		out = append(out, p)
 	}
 	return out, nil
+}
+
+// readProc reads one process; false when it is gone or a kernel thread.
+func readProc(root string, pid uint32) (Proc, bool) {
+	dir := filepath.Join(root, strconv.FormatUint(uint64(pid), 10))
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return Proc{}, false // exited before we got here
+	}
+	comm, ppid, ok := parseStat(stat)
+	if !ok || pid == kthreadd || ppid == kthreadd {
+		return Proc{}, false
+	}
+	p := Proc{PID: pid, PPID: ppid, Name: comm}
+	if exe, err := os.Readlink(filepath.Join(dir, "exe")); err == nil {
+		p.Path = exe
+		p.Name = filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+	}
+	p.Cmdline = readCmdline(filepath.Join(dir, "cmdline"))
+	return p, true
 }
 
 // parseStat reads comm and ppid from /proc/<pid>/stat: "pid (comm) S ppid ...".

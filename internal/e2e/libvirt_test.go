@@ -406,7 +406,10 @@ subprocess.Popen([pglog_path], start_new_session=True)
 		"s = socket.create_connection(('example.com', 80))\n" +
 		"time.sleep(600)\n"
 	// #33: a dropped ELF (the guest's own hostname binary) for capa.
-	script := "#!/bin/sh\ncd \"$HOME\"\n" + atomics + "cp \"$(command -v hostname)\" /tmp/cherry-stage2\n" + "mkdir -p \"$HOME/.config/autostart\"\n" +
+	// #36: twenty processes that each live a millisecond or so, far below
+	// the agent's 2 s poll: only the kernel's exec events can report them.
+	script := "#!/bin/sh\ncd \"$HOME\"\n" + atomics + "cp \"$(command -v hostname)\" /tmp/cherry-stage2\n" +
+		"for i in $(seq 20); do sh -c : cherry-flash-$i; done\n" + "mkdir -p \"$HOME/.config/autostart\"\n" +
 		"printf '%s' \"" + desktopEntry + "\" > \"$HOME/.config/autostart/updater.desktop\"\n" +
 		"exec python3 - \"$1\" <<'EOF'\n" + py + "EOF\n"
 	var zb bytes.Buffer
@@ -495,6 +498,9 @@ subprocess.Popen([pglog_path], start_new_session=True)
 			return has(v.File, func(c analysis.Card) bool {
 				return strings.HasSuffix(field(c, "Path"), "/sysmon.py") && len(c.Yara) > 0 && c.Yara[0].Rule == "TeamPCP_Sysmon_Dropper"
 			}) != nil && strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA TeamPCP_Sysmon_Dropper")
+		},
+		"short-lived processes (exec events)": func() bool {
+			return has(v.Proc, func(c analysis.Card) bool { return strings.Contains(field(c, "Command line"), "cherry-flash-") }) != nil
 		},
 		"capa on the dropped ELF": func() bool {
 			if capaErr != nil {

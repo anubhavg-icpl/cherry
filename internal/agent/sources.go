@@ -7,7 +7,10 @@
 // (procfs.go, persist.go); sys_other.go only lets the package compile elsewhere.
 package agent
 
-import "net/netip"
+import (
+	"context"
+	"net/netip"
+)
 
 // Proc is one row of the process table. Name is the image name as Windows
 // reports it ("explorer.exe"); Path and Cmdline are empty when the agent is
@@ -39,6 +42,13 @@ type ProcSource interface{ Processes() ([]Proc, error) }
 type NetSource interface{ Conns() ([]Conn, error) }
 type RegSource interface{ Values() ([]RegValue, error) }
 
+// ExecSource pushes each process start as it happens (execwatch.go), with
+// its parent as read at that moment (zero Proc if already gone). Watch
+// blocks until ctx ends; an error means "unavailable here: poll only".
+type ExecSource interface {
+	Watch(ctx context.Context, fn func(p, parent Proc)) error
+}
+
 // Sources bundles the three observers. Reg is the persistence observer: the
 // registry on Windows, autostart files on Linux (persist.go); both produce
 // RegValue rows so the host sees one event type.
@@ -49,4 +59,7 @@ type Sources struct {
 	// TreeRoot picks the roots of the proctree (the analyst's session);
 	// nil means Windows: every explorer.exe.
 	TreeRoot func(Proc) bool
+	// Execs, when set, reports processes too short-lived for the poller
+	// (#36); nil = polling only (Windows for now).
+	Execs ExecSource
 }

@@ -37,7 +37,8 @@ func SystemSources() Sources { return LinuxSources("/") }
 // e2e test uses it to run the real agent on a Linux host without writing
 // into the host's own /etc.
 func LinuxSources(fsRoot string) Sources {
-	return Sources{Procs: procfs{"/proc"}, Net: gopsutilNet{}, Reg: persistSource{fsRoot}, TreeRoot: linuxTreeRoot}
+	return Sources{Procs: procfs{"/proc"}, Net: gopsutilNet{}, Reg: persistSource{fsRoot}, TreeRoot: linuxTreeRoot,
+		Execs: procConnector{"/proc"}}
 }
 
 type procfs struct{ root string }

@@ -19,6 +19,7 @@ package agent
 import (
 	"net/netip"
 	"strings"
+	"sync"
 )
 
 // === proc ===
@@ -47,14 +48,42 @@ type procKey struct {
 	path string
 }
 
+// procDiff is shared by the poller and the exec watcher (#36), hence mu.
 type procDiff struct {
+	mu     sync.Mutex
 	seen   map[procKey]bool
 	primed bool
+}
+
+// Saw records a process the exec watcher reported. True means report it:
+// the baseline exists and neither the last poll nor the watcher had it.
+// A process still alive at the next poll is then in that poll's previous
+// set, so the poller does not report it again.
+func (d *procDiff) Saw(p Proc) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := procKey{p.PID, p.Name, p.Path}
+	if !d.primed || d.seen[k] {
+		return false
+	}
+	d.seen[k] = true
+	return true
+}
+
+// procEventOf shapes one exec'd process like the poller does.
+func procEventOf(p, parent Proc) ProcEvent {
+	ev := ProcEvent{ProcessName: baseName(p.Name), Id: p.PID, Path: p.Path, CommandLine: p.Cmdline}
+	if parent.PID != 0 && parent.PID == p.PPID {
+		ev.ParentProcessName, ev.ParentProcessId = baseName(parent.Name), parent.PID
+	}
+	return ev
 }
 
 // New returns events for processes absent from the previous call. The set is
 // replaced wholesale each call, so a recycled PID with a new image is new.
 func (d *procDiff) New(cur []Proc) []ProcEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	next := make(map[procKey]bool, len(cur))
 	byPID := make(map[uint32]Proc, len(cur))
 	for _, p := range cur {

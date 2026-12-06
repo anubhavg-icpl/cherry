@@ -18,6 +18,11 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Linux guests report every process start as it happens (#36): the agent
+  subscribes to the kernel's process connector (netlink, no eBPF objects,
+  no new dependency), so processes that live a few milliseconds, far below
+  the 2 s poll, are now recorded with their command line and parent.
+  Polling stays as the baseline and the fallback.
 - STIX 2.1 and MISP exports (#35): "STIX 2.1" and "MISP event" buttons
   download a session's indicators (sample and dropped-file hashes, domains,
   public IPs, URLs) and its ATT&CK techniques. Sandbox-internal addresses

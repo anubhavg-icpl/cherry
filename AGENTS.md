@@ -39,6 +39,7 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | offline runs (#34) | `vm/xmlgen.go` filterXML (the VM's nwfilter), `capture/dns.go` sinkhole, `capture/proxy.go` offlineReply, switched by `web.Server.Offline` |
 | `internal/analysis/attackgen` | regenerates `analysis/attack_matrix.json` (GENERATED: don't hand-edit) from MITRE's STIX, pinned by tag + SHA-256; `matrix_test.go` fails when a tagged technique leaves ATT&CK |
 | `internal/capa` | capa (`capa -j`, separate process) on dropped PE/ELF via a one-worker, bounded queue; results are `capa` events via `Store.AppendTo`, static, kept out of verdict and matrix (`analysis/capa.go`) |
+| `internal/agent/execwatch*.go` | Linux exec events from the kernel's process connector (root; `CONFIG_PROC_EVENTS`), sharing `procDiff` with the poller so nothing is reported twice; `intermediateExec` drops trampolines like `systemd-executor` |
 | `internal/export` | STIX 2.1 bundle and MISP event from the analysis View (`?format=stix|misp`), hand-written JSON (no STIX lib); ids are UUIDv5 under `cherryNS`: never change it |
 | `internal/ids` | Suricata (`suricata -r`, separate process, GPL-2.0) over a finished run's PCAP with `rules/suricata`; one host-written `ids` event per run via `Store.AppendTo`, placed by each alert's packet time (`analysis/ids.go`) |
 | `internal/yarascan` | YARA-X `yr` as a subprocess: compile `rules/yara` once, scan each new drop; matches become host-written `yara` events joined onto file cards (`analysis/yara.go`) |

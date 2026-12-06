@@ -1,0 +1,66 @@
+//go:build linux
+
+// execwatch_linux.go: the process-connector socket (see execwatch.go).
+// Needs CAP_NET_ADMIN (the agent runs as root under systemd); without it,
+// or without CONFIG_PROC_EVENTS, Watch fails and the agent polls only.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// intermediateExec: binaries that only ever exec something else at once,
+// whose own exec is noise. systemd (v256+) starts EVERY unit through
+// systemd-executor, which then execs the unit's binary: that second exec
+// is the event that matters, and it arrives on its own. Seen flooding the
+// Debian guest's feed in the libvirt e2e.
+var intermediateExec = map[string]bool{"systemd-executor": true}
+
+// procConnector watches execs and reads each process from root (/proc).
+type procConnector struct{ root string }
+
+func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_CONNECTOR)
+	if err != nil {
+		return fmt.Errorf("proc connector socket: %w", err)
+	}
+	defer unix.Close(fd)
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: cnIdxProc}); err != nil {
+		return fmt.Errorf("proc connector bind: %w", err)
+	}
+	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, 4<<20) // bursts (a fork loop) must not overrun it
+	// A receive timeout so the loop notices ctx ending.
+	tv := unix.NsecToTimeval(int64(500 * time.Millisecond))
+	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
+		return err
+	}
+	if err := unix.Sendto(fd, listenMsg(0), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return fmt.Errorf("proc connector listen: %w", err)
+	}
+	buf := make([]byte, 64<<10)
+	for ctx.Err() == nil {
+		n, _, err := unix.Recvfrom(fd, buf, 0)
+		switch {
+		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.ENOBUFS):
+			continue // events were lost; the poller still catches the long-lived ones
+		case err != nil:
+			return fmt.Errorf("proc connector: %w", err)
+		}
+		for _, pid := range parseExecs(buf[:n]) {
+			p, ok := readProc(c.root, pid)
+			if !ok || intermediateExec[p.Name] {
+				continue // gone already, a kernel thread, or a trampoline
+			}
+			parent, _ := readProc(c.root, p.PPID)
+			fn(p, parent)
+		}
+	}
+	return nil
+}

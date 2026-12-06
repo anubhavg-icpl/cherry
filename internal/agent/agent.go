@@ -283,9 +283,51 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup) <-chan 
 			a.post(ctx, "net", ev)
 		}
 	})
+	if s.Execs != nil {
+		// Exec events (#36), batched: a fork loop must not become one POST
+		// per process. Full buffer = drop; the poller still sees survivors.
+		execs := make(chan ProcEvent, 4096)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			err := s.Execs.Watch(ctx, func(p, parent Proc) {
+				if pd.Saw(p) {
+					select {
+					case execs <- procEventOf(p, parent):
+					default:
+					}
+				}
+			})
+			if err != nil {
+				a.cfg.Logf("exec watch unavailable, polling only: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(execFlush)
+			defer t.Stop()
+			var batch []ProcEvent
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case e := <-execs:
+					batch = append(batch, e)
+				case <-t.C:
+					if len(batch) > 0 {
+						a.post(ctx, "proc", batch)
+						batch = nil
+					}
+				}
+			}
+		}()
+	}
 	go func() { first.Wait(); close(primed) }()
 	return primed
 }
+
+// execFlush is how often exec events are posted, batched.
+const execFlush = 250 * time.Millisecond
 
 // upload sends one dropped file's bytes; the host hashes them itself.
 func (a *Agent) upload(ctx context.Context, path string) {

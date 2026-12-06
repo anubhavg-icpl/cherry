@@ -32,14 +32,27 @@ type Card struct {
 	Yara []YaraMatch `json:"yara,omitempty"`
 	// Capa: what this file's content can do, per capa (#33); static.
 	Capa []CapaCapability `json:"capa,omitempty"`
+	// PID: the guest process this event itself names (proc Id, net
+	// OwningProcess, memdump PID), canonical decimal; "" when the event
+	// names none (reg, file, dns, http never do). The process tree's
+	// marks attribute cards by it (proctags.go).
+	PID string `json:"pid,omitempty"`
 }
 
-// ProcNode is one row of the flattened process tree (pre-order walk).
+// ProcNode is one row of the flattened process tree (pre-order walk). The
+// threat marks are over the cards attributed to this PID (proctags.go);
+// all empty = nothing in this view names the process.
 type ProcNode struct {
 	Name    string `json:"name"`
 	PID     string `json:"pid"`
 	Cmdline string `json:"cmdline"`
 	Depth   int    `json:"depth"`
+	// Level is "malicious" | "suspicious" by the session verdict's own
+	// weights and thresholds; "" below suspicious.
+	Level    string   `json:"level,omitempty"`
+	Score    int      `json:"score,omitempty"`
+	Tags     []Tag    `json:"tags,omitempty"`     // distinct techniques, heaviest first
+	Families []string `json:"families,omitempty"` // YARA family names from its memory dumps
 }
 
 // View is everything the UI renders for one point in time. Card slices are

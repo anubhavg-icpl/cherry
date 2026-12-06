@@ -361,38 +361,37 @@ func tagsFor(kind string, o obj) []Tag {
 	return out
 }
 
-// verdictOf scores the distinct techniques over every card.
-func verdictOf(lanes ...[]Card) Verdict {
-	type hit struct {
-		w   int
-		why string
-	}
-	seen := map[string]hit{}
-	names := map[string]string{}
+// distinctTags returns each technique once (the first card's evidence for
+// it), heaviest first, then by ID. verdictOf and the process tree's marks
+// (proctags.go) share it so a process is scored exactly like a session.
+func distinctTags(lanes ...[]Card) []Tag {
+	seen := map[string]bool{}
+	var out []Tag
 	for _, cards := range lanes {
 		for _, c := range cards {
 			for _, t := range c.Tags {
-				if _, ok := seen[t.ID]; !ok {
-					seen[t.ID] = hit{weightOf(t.ID), t.Why}
-					names[t.ID] = t.Name
+				if !seen[t.ID] {
+					seen[t.ID] = true
+					out = append(out, t)
 				}
 			}
 		}
 	}
-	v := Verdict{Level: "none", Reasons: []string{}}
-	ids := make([]string, 0, len(seen))
-	for id, h := range seen {
-		v.Score += h.w
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		if seen[ids[i]].w != seen[ids[j]].w {
-			return seen[ids[i]].w > seen[ids[j]].w
+	sort.SliceStable(out, func(i, j int) bool {
+		if wi, wj := weightOf(out[i].ID), weightOf(out[j].ID); wi != wj {
+			return wi > wj
 		}
-		return ids[i] < ids[j]
+		return out[i].ID < out[j].ID
 	})
-	for _, id := range ids {
-		v.Reasons = append(v.Reasons, id+" "+names[id]+": "+seen[id].why)
+	return out
+}
+
+// verdictOf scores the distinct techniques over every card.
+func verdictOf(lanes ...[]Card) Verdict {
+	v := Verdict{Level: "none", Reasons: []string{}}
+	for _, t := range distinctTags(lanes...) {
+		v.Score += weightOf(t.ID)
+		v.Reasons = append(v.Reasons, t.ID+" "+t.Name+": "+t.Why)
 	}
 	v.Level = levelOf(v.Score)
 	return v

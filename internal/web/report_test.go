@@ -40,7 +40,9 @@ func reportEnv(t *testing.T) (*env, string, []byte) {
 		Proc: []analysis.Card{{Kind: "proc", Title: "Process started", At: 3,
 			Detail: []analysis.KV{{Key: "Command line", Value: hostile + strings.Repeat("x", 500)}},
 			Tags:   []analysis.Tag{{ID: "T1059.001", Name: "PowerShell", Why: "command line: " + hostile}}}},
-		Tree:    []analysis.ProcNode{{Name: `"><img src=x onerror=alert(2)>`, PID: "7", Depth: 1}},
+		Tree: []analysis.ProcNode{{Name: `"><img src=x onerror=alert(2)>`, PID: "7", Depth: 1, Level: "malicious", Score: 5,
+			Tags:     []analysis.Tag{{ID: "T1685", Name: "Disable or Modify Tools", Why: "command line: " + hostile}},
+			Families: []string{"Remcos<svg onload=alert(4)>"}}},
 		Verdict: analysis.Verdict{Level: "suspicious", Score: 2, Reasons: []string{"T1059.001 PowerShell: " + hostile}},
 	}}
 	payload := []byte("PK not really a zip " + hostile)
@@ -87,14 +89,16 @@ func TestHTMLReportEscapesGuestValuesAndForbidsScript(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
 		t.Fatalf("html: %d %s", rec.Code, body)
 	}
-	for _, bad := range []string{"<script>", "<img"} {
+	for _, bad := range []string{"<script>", "<img", "<svg"} {
 		if strings.Contains(body, bad) {
 			t.Fatalf("unescaped guest value %q in report", bad)
 		}
 	}
 	sum := sha256.Sum256(payload)
 	for _, want := range []string{"&lt;script&gt;alert(1)&lt;/script&gt;", hex.EncodeToString(sum[:]), "Suspicious activity",
-		"T1059.001 PowerShell", strings.Repeat("x", 500), `content="default-src 'none'; style-src 'unsafe-inline'`} {
+		"T1059.001 PowerShell", strings.Repeat("x", 500),
+		// the tree node's threat marks (analysis/proctags.go)
+		`<b class="lvl malicious">malicious</b>`, `title="Disable or Modify Tools: command line: &lt;script&gt;`, ">T1685</span>", "Remcos&lt;svg onload=alert(4)&gt;</span>", `content="default-src 'none'; style-src 'unsafe-inline'`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("report is missing %q", want)
 		}

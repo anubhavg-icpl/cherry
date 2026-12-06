@@ -21,6 +21,8 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 .card h3 { font-size:14px; margin:0 0 4px; } .card h3 span { color:#666; font-weight:400; }
 .tag { display:inline-block; font:600 11.5px/1 ui-monospace, monospace; padding:3px 6px; border-radius:4px; background:#f7e3e8; color:#a3183a; margin:0 4px 4px 0; }
 .tree div { font-family:ui-monospace, monospace; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.tree .tag { margin:0; } .tree .fam { background:#a3183a; color:#fff; }
+.lvl { font-size:12px; padding:0 5px; border-radius:4px; } .lvl.suspicious { background:#f5ead6; color:#8c5a0b; } .lvl.malicious { background:#f7e3e8; color:#a3183a; }
 .none { color:#666; font-style:italic; }
 </style>
 </head>
@@ -80,6 +82,6 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 {{end}}
 
 <h2>Process tree (last snapshot)</h2>
-<div class="tree">{{range .Tree}}<div>{{indent .Depth}}{{.Name}} ({{.PID}}){{if .Cmdline}}  {{.Cmdline}}{{end}}</div>{{else}}<p class="none">No process tree was reported.</p>{{end}}</div>
+<div class="tree">{{range .Tree}}<div>{{indent .Depth}}{{.Name}} ({{.PID}}){{if .Level}} <b class="lvl {{.Level}}">{{.Level}}</b>{{end}}{{range .Tags}} <span class="tag" title="{{.Name}}: {{.Why}}">{{.ID}}</span>{{end}}{{range .Families}} <span class="tag fam">{{.}}</span>{{end}}{{if .Cmdline}}  {{.Cmdline}}{{end}}</div>{{else}}<p class="none">No process tree was reported.</p>{{end}}</div>
 </body>
 </html>

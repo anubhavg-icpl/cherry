@@ -129,7 +129,7 @@ func parse(out []byte) ([]Match, error) {
 				case "author":
 					m.Author = v
 				case "cape_type":
-					m.Family = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), " Payload"))
+					m.Family = capeFamily(v)
 				}
 			}
 			ms = append(ms, m)
@@ -144,4 +144,18 @@ func lastLines(b []byte, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, " | ")
+}
+
+// capeFamily is the family in a CAPE cape_type: "<Family> Payload", but the
+// pinned CAPEv2 rules also write "<Family> payload" (AgentTesla, XWorm,
+// XenoRAT) and "<Family> Loader" (PikaBot, Blister, Rhadamanthys, ...).
+// Anything else ("EternalRomance Exploit") is kept whole.
+func capeFamily(v string) string {
+	v = strings.TrimSpace(v)
+	for _, suf := range []string{" payload", " loader"} {
+		if len(v) > len(suf) && strings.EqualFold(v[len(v)-len(suf):], suf) {
+			return strings.TrimSpace(v[:len(v)-len(suf)])
+		}
+	}
+	return v
 }

@@ -37,6 +37,8 @@ All notable changes to Cherry. The format follows
 - A remote-guest host starts without qemu-img/vncviewer.
 - A malware family matched by two rule packs (YARA Forge ships CAPE's
   rules renamed) adds its weight once; both rules are still listed.
+- CAPE family names come out right for every cape_type spelling in the
+  pinned rules ("X payload", "X Loader"), not only "X Payload".
 - A guest can no longer post event types the host writes itself (yara,
   samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
   guest could have forged a YARA match and chosen its own verdict.

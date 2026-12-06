@@ -76,3 +76,17 @@ func TestEmptyRulesFolderCompilesNothing(t *testing.T) {
 		t.Fatalf("%d %v", n, err)
 	}
 }
+
+// The pinned CAPE rules spell cape_type three ways; the AgentTesla lab run
+// reported its family as "AgentTesla payload".
+func TestCapeTypeSpellingsAllNameTheFamily(t *testing.T) {
+	for in, want := range map[string]string{
+		"AsyncRAT Payload": "AsyncRAT", "AgentTesla payload": "AgentTesla",
+		"PikaBot Loader": "PikaBot", "EternalRomance Exploit": "EternalRomance Exploit",
+		" Payload": "Payload",
+	} {
+		if got := capeFamily(in); got != want {
+			t.Errorf("capeFamily(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

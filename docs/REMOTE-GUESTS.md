@@ -13,7 +13,7 @@ Use remote-guest mode when:
 |---|---|---|
 | Who starts and discards guests | Cherry (revert to snapshot) | your infrastructure: **one fresh guest per run** |
 | Guest isolation | `cherry firewall` on the libvirt bridge | **your network rules** (security groups), plus `cherry firewall` on the host's guest-side NIC |
-| Screen tab and screenshots | yes | no (there is no VNC) |
+| Screen tab and screenshots | yes, through the hypervisor | yes, **if the guest serves its own screen** (the Windows agent installed with `-screen`, or a Linux desktop image running a VNC server; see [The screen](#the-screen-of-a-remote-guest)). Without one the tab says why there is no screen |
 | Which guest gets a run | the one VM | each session is bound to one guest address: the one the run names (the **Guest address** field, or `guest=` on the API) or else the first to ask |
 
 Everything else is the same:
@@ -41,6 +41,7 @@ The setup that ran Cherry's AWS lab:
 | The host reaches the internet only during setup | management security group: outbound HTTPS only while installing packages and downloading samples, then **no egress at all** |
 | No cloud DNS or metadata for the sample | VPC DNS support off before any guest starts; guests launched with the instance metadata service (IMDS) disabled |
 | No public addresses on guests | `AssociatePublicIpAddress=false` |
+| The host reaches a guest only for its screen | if you use the Screen tab: allow TCP 5900 from the host's guest-side security group **to** the guest security group, and nothing else in that direction (see [The port rule](#the-port-rule)) |
 
 ## The host
 
@@ -82,17 +83,136 @@ Cherry's host binary runs on Linux. The AWS lab used Amazon Linux 2023 on a t3.l
 
 Build one image per guest system and launch a fresh instance from it for every run.
 
-- **Windows:** install the agent from an administrator prompt with `cherry-agent.exe install -host 10.77.2.10 -home C:\Users\<user>`. Then prepare the image:
-  - enable autologon for that user, so the sample runs in a real desktop session;
+- **Windows:** install the agent from an administrator prompt with `cherry-agent.exe install -host 10.77.2.10 -home C:\Users\<user>`. Add `-screen` if you want the Screen tab and replay screenshots (see [The screen](#the-screen-of-a-remote-guest)). Then prepare the image:
+  - enable autologon for that user, so the sample runs in a real desktop session (the screen server also needs that session);
   - remove Defender, which would delete the sample;
   - disable Windows Update;
   - point DNS at the host on every boot, because new instances get new network adapters. For example, a startup scheduled task running `Get-NetAdapter | Set-DnsClientServerAddress -ServerAddresses 10.77.2.10`.
 - **Linux (systemd):** install the agent with `sudo ./cherry-agent install -host 10.77.2.10 -home /home/<user>`. Then prepare the image:
+  - for a Screen tab, build a desktop image as described in [A Linux desktop image](#a-linux-desktop-image);
   - point DNS at the host;
   - match network interfaces by name, not MAC address, because clones get new MACs. On Ubuntu that's a netplan `match: {name: "en*"}`;
   - disable cloud-init (`/etc/cloud/cloud-init.disabled`), which would otherwise wait for the metadata service that guests can't reach.
 
 Check the agent hash after installing (`Get-FileHash` or `sha256sum`) against the one you built.
+
+## The screen of a remote guest
+
+A cloud guest has no hypervisor console, so the guest serves its own screen and Cherry's host connects to it. The analyst's browser still talks only to the UI on 127.0.0.1:
+
+```
+browser --- UI (127.0.0.1:5006) --- host --- TCP 5900 ---> the guest's screen server
+```
+
+- **What the host dials.** Only the guest bound to the run, on port 5900. Neither the page, the API nor the guest can name another address or port, and the host refuses a guest outside the guest subnet or at its own address.
+- **How it authenticates.** VNC Authentication. The Windows agent makes a new random password each time it starts its screen server; with a Linux image's own VNC server it is the password in the file you point the agent at. The guest tells the host the password over the agent's own channel (port 8000, accepted from the run's bound guest only) once its screen server is listening. The host keeps it in memory for that run only: never in the session files, a log or the browser, which talks to the UI over the same same-origin loopback WebSocket the libvirt display uses. Cherry never connects to a screen server that offers no password.
+- **How far that password goes.** VNC Authentication answers a challenge with DES keyed by the first 8 bytes of the password, so 8 printable characters give about 52 bits, and someone who captures one exchange can guess offline. It keeps casual connections out; it is not a defence against a reader of the guest network. The port rule below and the guest firewall are what keep that reader out, and a guest is used once.
+- **Replay.** A screenshot of the same screen is stored every 3 seconds, as with local guests.
+
+### The port rule
+
+Cherry's host must be able to open TCP connections to a guest on port **5900**. Allow them from the host's guest-side security group **to** the guest security group, that port only. It is the one connection in the lab that goes from the host to a guest; everything else still goes from the guest to the host. The run's packet capture leaves it out, as it does the agent's traffic.
+
+### Windows
+
+Install the agent with `-screen`:
+
+```
+cherry-agent.exe install -host 10.77.2.10 -home C:\Users\<user> -screen
+```
+
+Besides the service, that:
+- adds the Windows Firewall rule `CherryScreen`: inbound TCP 5900 from the host's address only, on every network profile (`uninstall` removes it);
+- makes the agent start the screen server in the autologon user's desktop session when a run starts. It binds the guest's own address on the route to the host, never every interface, and its process is hidden from the run's reports like the agent's other helpers;
+- restarts the server with a new password if it exits, and stops it when the run ends.
+
+While the analyst uses the screen, the simulated user stands still: any pointer movement over the Screen tab's display, click, key press or wheel turn keeps it still until 20 seconds after the last one, and it clicks no dialog in that time. Moving the pointer across the display counts as using it; switch to another tab to let the simulated user carry on.
+
+What does not work, because of how Windows treats input and capture:
+- windows of a higher integrity level (UIPI): input from the user's normal session does not reach "Run as administrator" windows;
+- the UAC prompt, the lock screen and Ctrl+Alt+Del live on the secure desktop: the screen is not captured there and the Screen tab's Ctrl+Alt+Del button cannot send it. To click through UAC prompts, disable "User Account Control: Switch to the secure desktop when prompting for elevation" in the image;
+- a second monitor (the primary one is served), the clipboard, audio and file transfer.
+
+Status: the screen protocol, the host side, the agent's supervision and the key and button translation are covered by tests on Linux. The Windows calls themselves (GDI capture, SendInput, starting the server in the console session, the firewall rule) compile and vet for windows/amd64, 386 and arm64 but have **not been run on a Windows guest**. Expect to find problems on the first one.
+
+### A Linux desktop image
+
+The Linux agent has no screen server of its own. For a Screen tab, build the image with a desktop session for the user the agent is installed for (it starts samples on `DISPLAY=:0` as the owner of `-home`) and a VNC server on that display. Cherry's host speaks to any server with RFB 3.7 or 3.8 and VNC Authentication; the recipe uses x11vnc, which needs an X11 session (not Wayland). The agent only reports the server's password, which it reads from a file.
+
+Status: the pieces were checked (x11vnc 0.9.17 serving a framebuffer file with `-passwdfile`, grabbed by Cherry's host code in `TestHostGrabsAScreenshotFromARealX11vnc`; the script below against a stub `x11vnc`; the unit with `systemd-analyze verify`), but the image as a whole **has not been built in the lab**. Package names are Debian and Ubuntu's.
+
+1. Install a light desktop and the server, and have the user logged in at boot:
+
+   ```sh
+   sudo apt-get install -y xfce4 lightdm x11vnc
+   sudo systemctl set-default graphical.target
+   ```
+
+   ```ini
+   # /etc/lightdm/lightdm.conf.d/50-cherry.conf
+   [Seat:*]
+   autologin-user=<user>
+   autologin-user-timeout=0
+   ```
+
+2. `/usr/local/bin/cherry-vnc` (mode 755), the server's launcher. It binds the guest's own address towards the host, never every interface, and fails (so systemd retries) until that address exists:
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   host=10.77.2.10                   # the Cherry host's address in the guest subnet
+   pwfile=/run/cherry/vnc-password   # tmpfs: gone at every boot, so no image carries a password
+   if [ ! -s "$pwfile" ]; then
+   	( umask 077; head -c 12 /dev/urandom | base64 | tr -d '/+=\n' | head -c 8 > "$pwfile" )
+   fi
+   ip=$(ip -4 -o route get "$host" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+   [ -n "$ip" ] || { echo "no address towards $host" >&2; exit 1; }
+   exec x11vnc -display :0 -auth "$HOME/.Xauthority" -forever -shared -noxdamage \
+   	-rfbport 5900 -listen "$ip" -passwdfile "$pwfile"
+   ```
+
+3. `/etc/systemd/system/cherry-vnc.service`, then `sudo systemctl enable cherry-vnc`:
+
+   ```ini
+   [Unit]
+   Description=VNC server for Cherry's Screen tab
+   Wants=network-online.target
+   After=display-manager.service network-online.target
+
+   [Service]
+   User=<user>
+   RuntimeDirectory=cherry
+   RuntimeDirectoryPreserve=yes
+   ExecStart=/usr/local/bin/cherry-vnc
+   Restart=always
+   RestartSec=2
+
+   [Install]
+   WantedBy=graphical.target
+   ```
+
+4. Install the agent so that it reports that password:
+
+   ```sh
+   sudo ./cherry-agent install -host 10.77.2.10 -home /home/<user> -screen-password-file /run/cherry/vnc-password
+   ```
+
+The agent reads the first line of the file (1 to 64 printable characters, no spaces) when a run starts, retries until the file exists, and reports it to the host. The password is made once per boot, so a restart of x11vnc keeps the host's copy valid; every instance of the image gets its own. With your own VNC server, point `-screen-password-file` at a file whose first line is its password and bind the server to the guest's address, not to every interface.
+
+### When there is no screen
+
+The Screen tab says why instead of showing an empty canvas. The reasons and what to check:
+
+| The tab says | Check |
+|---|---|
+| No analysis is running | start a run first |
+| The run has no guest yet | the guest is up and its agent runs (the Run tab's "Guest agent last checked") |
+| The guest has not reported a screen server | Windows: the agent was installed with `-screen`, and a user is logged on at the console (`agent.log` next to the installed agent, normally `C:\Program Files\Cherry\agent.log`, says `screen: not started` and why). Linux: `cherry-vnc` runs and the agent has `-screen-password-file` (`journalctl -u cherry-agent`) |
+| Nothing is listening on the guest's screen port 5900 | the screen server is not running on the guest |
+| The guest did not answer on port 5900 | the security group rule and the guest's firewall (see [The port rule](#the-port-rule)) |
+| The guest's screen server refused the session password | its agent restarted the server with a new password; reload the tab in a few seconds. With your own VNC server: the file the agent reads is not the one the server uses |
+| The guest's screen server offers no password authentication | the server runs without a password; Cherry never connects to one |
+| The session's guest is outside the guest networks | `CHERRY_REMOTE_NET` does not contain the guest's address |
 
 ## Running a sample
 

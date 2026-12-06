@@ -47,6 +47,9 @@ All notable changes to Cherry. The format follows
   rules renamed) adds its weight once; both rules are still listed.
 - CAPE family names come out right for every cape_type spelling in the
   pinned rules ("X payload", "X Loader"), not only "X Payload".
+- `sh -c` run by the guest OS itself (cron, anacron, atd, run-parts,
+  systemd, acpid) is no longer tagged T1059.004: cron's debian-sa1 job
+  tagged every Ubuntu run.
 - A guest can no longer post event types the host writes itself (yara,
   samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
   guest could have forged a YARA match and chosen its own verdict.

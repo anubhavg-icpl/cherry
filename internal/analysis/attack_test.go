@@ -62,6 +62,9 @@ func TestAttackRulesTagTheBehaviourAndNotLookAlikes(t *testing.T) {
 		{"powershell in a path word", "proc", cmd(`C:\tools\powershellish\app.exe`), ""},
 		{"short -e flag", "proc", cmd(`powershell -e x`), "T1059.001"},
 		{"bash script, no -c", "proc", cmd(`/usr/bin/bash /home/a/build.sh`), ""},
+		{"cron's own sysstat job", "proc", `{"CommandLine":"/bin/sh -c command -v debian-sa1 > /dev/null && debian-sa1 1 1","ParentProcessName":"cron"}`, ""},
+		{"acpid power button", "proc", `{"CommandLine":"/bin/sh -c /etc/acpi/actions/hibinit-power.sh","ParentProcessName":"acpid"}`, ""},
+		{"sample's own sh -c", "proc", `{"CommandLine":"/bin/sh -c id","ParentProcessName":"mirai"}`, "T1059.004"},
 		{"curl without pipe", "proc", cmd(`curl -O http://x/readme.txt`), ""},
 		// lab runs (attack.go cites the samples)
 		{"defender exclusion of the sample", "proc", cmd(`"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" Add-MpPreference -ExclusionPath "C:\Users\a\Desktop\temp\x.exe"`), "T1059.001,T1685"},

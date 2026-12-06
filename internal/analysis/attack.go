@@ -97,6 +97,14 @@ type cmdRule struct {
 	t  technique
 }
 
+// osShellParents run `sh -c` for the guest OS itself: cron's debian-sa1
+// job and acpid's power-button script tagged T1059.004 on every Ubuntu lab
+// run. A sample that schedules itself is still caught where it writes the
+// job (crontab, /etc/cron.d, systemd units: T1053.003, T1543.002).
+var osShellParents = map[string]bool{
+	"cron": true, "anacron": true, "atd": true, "run-parts": true, "systemd": true, "acpid": true,
+}
+
 var cmdRules = []cmdRule{
 	{regexp.MustCompile(`\bpowershell(\.exe)?\b|\bpwsh\b`), tPowerShell},
 	{regexp.MustCompile(`\s-e(nc(odedcommand)?)?\s+[a-z0-9+/=]{16,}`), tObfusc},
@@ -224,7 +232,11 @@ func tagsFor(kind string, o obj) []Tag {
 		if cmd == "" {
 			cmd = strings.ToLower(o.get("ProcessName"))
 		}
+		osJob := osShellParents[strings.ToLower(o.get("ParentProcessName"))]
 		for _, r := range cmdRules {
+			if r.t == tUnixShell && osJob {
+				continue
+			}
 			if m := r.re.FindString(cmd); m != "" {
 				out = append(out, r.t.tag("command line: "+strings.TrimSpace(trunc(m, 60))))
 			}

@@ -52,8 +52,17 @@ func (remoteGuests) Stop(string) error                            { return nil }
 func (remoteGuests) Screenshot(string) ([]byte, error)            { return nil, errRemote }
 func (r remoteGuests) HostIP(string) string                       { return r.hostIP.String() }
 func (remoteGuests) LaunchViewer() error                          { return nil }
-func (r remoteGuests) GuestNets() []netip.Prefix                  { return []netip.Prefix{r.net} }
-func (r remoteGuests) Iface(string) (string, error)               { return r.iface, nil } // PCAP on the guest-facing NIC
-func (remoteGuests) Close() error                                 { return nil }
+
+// GuestNets follows the VM layer's contract: the HOST's address with the
+// guest network's length (vm.Manager: 192.168.222.1/24), not the network
+// address. netguard accepts only connections TO that address, and the DNS
+// recorder forwards to it; 10.77.2.0/24 made both refuse every guest
+// (seen on the AWS lab: "netguard: refused 10.77.2.229 ... not from a VM
+// network").
+func (r remoteGuests) GuestNets() []netip.Prefix {
+	return []netip.Prefix{netip.PrefixFrom(r.hostIP, r.net.Bits())}
+}
+func (r remoteGuests) Iface(string) (string, error) { return r.iface, nil } // PCAP on the guest-facing NIC
+func (remoteGuests) Close() error                   { return nil }
 
 var getenv = os.Getenv

@@ -142,6 +142,13 @@ All notable changes to Cherry. The format follows
 - MITRE ATT&CK tags on cards from explainable rules (persistence, execution,
   defence evasion, recovery inhibition, discovery, C2 signs) and a session
   verdict with one reason per technique (#20).
+- Behaviour rules from real lab runs (Windows Server 2025, offline), which
+  scored AsyncRAT, njRAT and RemcosRAT "none": Defender exclusions or
+  switch-offs via Add-/Set-MpPreference (T1685, RemcosRAT now malicious);
+  a sample re-starting itself with no arguments from a user directory, the
+  hollowing shell pattern (T1055.012, AsyncRAT and RemcosRAT); HTTP
+  requests without a User-Agent (T1071.001, njRAT). Saved views re-score
+  with `CHERRY_LAB_VIEWS=<dir> go test -run TestRescoreLabViews -v ./internal/analysis/`.
 - DNS lane: every guest lookup, to any resolver, is recorded with its answers
   by a host DNS recorder that the firewall redirects guest port 53 to (#17).
 - Run length with auto-stop: pick 1 to 10 minutes (or no limit), see the

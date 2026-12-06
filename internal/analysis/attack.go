@@ -78,6 +78,10 @@ var (
 	tIngress    = technique{"T1105", "Ingress Tool Transfer", 2}
 	tNonStdPort = technique{"T1571", "Non-Standard Port", 2}
 	tDNSC2      = technique{"T1071.004", "Application Layer Protocol: DNS", 2}
+	// T1685 is v20's successor to the revoked T1562.001 (its revoked-by record).
+	tDisableAV = technique{"T1685", "Disable or Modify Tools", 4}
+	tHollow    = technique{"T1055.012", "Process Hollowing", 3}
+	tWebC2     = technique{"T1071.001", "Web Protocols", 2}
 )
 
 const (
@@ -111,6 +115,9 @@ var cmdRules = []cmdRule{
 	{regexp.MustCompile(`\bhistory\s+-c\b|\.bash_history`), tClearHist},
 	{regexp.MustCompile(`\bnetsh\b.*\b(firewall|advfirewall)\b.*\b(off|disable)\b|\biptables\s+-f\b|\bufw\s+disable\b|\bsetenforce\s+0\b`), tFirewall},
 	{regexp.MustCompile(`\bnet(\.exe)?\s+user\b.*\s/add\b|\buseradd\b|\badduser\b`), tNewUser},
+	// Defender exclusions/switch-offs: RemcosRAT (5b0248d1...) ran powershell
+	// Add-MpPreference -ExclusionPath <its own path>. Remove- undoes one: not tagged.
+	{regexp.MustCompile(`\b(add|set)-mppreference\b.*\s-(exclusion\w*|disable\w+)\b`), tDisableAV},
 	{regexp.MustCompile(`\bsysteminfo\b|\buname\s+-a\b|\bhostnamectl\b`), tSysInfo},
 	{regexp.MustCompile(`\bwhoami\b`), tOwner},
 	{regexp.MustCompile(`\b(curl|wget)\b.*\|\s*(ba|z|da)?sh\b|\binvoke-webrequest\b|\biwr\b.*http|\bbitsadmin\b.*\/transfer`), tIngress},
@@ -149,6 +156,62 @@ var autostartFiles = []struct {
 // commonPorts are not "non-standard" for T1571.
 var commonPorts = map[string]bool{"80": true, "443": true, "53": true, "853": true, "123": true, "8080": true, "8443": true}
 
+// userDirs are the writable places a dropped sample runs from; a program
+// that re-starts itself from Program Files (Edge's setup.exe does, every run)
+// is an installer, not a hollowing loader.
+var userDirs = []string{`\users\`, `\programdata\`, `\windows\temp\`}
+
+// splitCmd splits a Windows command line into its image and the rest.
+// An unquoted image path with spaces splits early: that only yields
+// arguments, so the argument-less rule below misses rather than misfires.
+func splitCmd(cmd string) (image, args string) {
+	cmd = strings.TrimSpace(cmd)
+	if strings.HasPrefix(cmd, `"`) {
+		if i := strings.IndexByte(cmd[1:], '"'); i >= 0 {
+			return cmd[1 : i+1], strings.TrimSpace(cmd[i+2:])
+		}
+		return strings.Trim(cmd, `"`), ""
+	}
+	if i := strings.IndexByte(cmd, ' '); i >= 0 {
+		return cmd[:i], strings.TrimSpace(cmd[i+1:])
+	}
+	return cmd, ""
+}
+
+// hollowShell is the T1055.012 evidence for a process started with no
+// arguments from a user directory as a copy of its parent: what AsyncRAT
+// (091a5389...) and RemcosRAT (5b0248d1...) did in the lab, and Azorult's
+// "new suspended process of itself" in ATT&CK (S0344). Chromium/Electron
+// and OneDrive children of the same name always carry arguments. No command
+// line (the agent sends none for some processes) means unknown, not
+// argument-less.
+func hollowShell(o obj) string {
+	image, args := splitCmd(o.get("CommandLine"))
+	if image == "" || args != "" {
+		return ""
+	}
+	low := strings.ToLower(image)
+	name := o.get("ProcessName")
+	if name == "" || !strings.EqualFold(name, o.get("ParentProcessName")) || !strings.Contains(low, `:\`) {
+		return ""
+	}
+	for _, d := range userDirs {
+		if strings.Contains(low, d) {
+			return fmt.Sprintf("argument-less copy of its parent %s (PID %s): %s", name, o.get("ParentProcessId"), image)
+		}
+	}
+	return ""
+}
+
+func hasHeader(hs obj, name string) bool {
+	for _, h := range hs {
+		if strings.EqualFold(h.k, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // toolExt marks a downloaded tool or script for T1105.
 var toolExt = regexp.MustCompile(`\.(exe|dll|scr|ps1|bat|vbs|hta|js|jar|msi|sh|elf|bin|py|so|deb|rpm)(\?|$)`)
 
@@ -165,6 +228,9 @@ func tagsFor(kind string, o obj) []Tag {
 			if m := r.re.FindString(cmd); m != "" {
 				out = append(out, r.t.tag("command line: "+strings.TrimSpace(trunc(m, 60))))
 			}
+		}
+		if why := hollowShell(o); why != "" {
+			out = append(out, tHollow.tag(why))
 		}
 	case "reg":
 		path := strings.ToLower(o.get("PSPath"))
@@ -194,6 +260,12 @@ func tagsFor(kind string, o obj) []Tag {
 	case "httpdump":
 		if u := strings.ToLower(o.get("Url")); toolExt.MatchString(u) {
 			out = append(out, tIngress.tag("download: "+trunc(o.get("Url"), 80)))
+		}
+		// Browsers, PowerShell, NCSI and Windows Update all send a
+		// User-Agent; njRAT (21e1cfa0...) was the only lab run whose requests
+		// had none. A request recorded without headers proves nothing.
+		if hs, ok := parseObj(o.raw("Headers")); ok && len(hs) > 0 && !hasHeader(hs, "User-Agent") {
+			out = append(out, tWebC2.tag("request without a User-Agent: "+trunc(o.get("Method")+" "+o.get("Url"), 80)))
 		}
 	case "file":
 		if a := o.get("Action"); a != "created" && a != "modified" {
@@ -280,7 +352,7 @@ var weights = func() map[string]int {
 	for _, t := range []technique{tRunKey, tWinlogon, tWinService, tAppInit, tCron, tSchTask, tSystemd, tRCScripts,
 		tShellCfg, tXDG, tPreload, tSSHKeys, tSudo, tUdev, tPkgHook, tPowerShell, tCmd, tUnixShell, tVBS, tObfusc,
 		tDecode, tMshta, tRegsvr32, tRundll32, tInhibit, tClearLogs, tClearHist, tFirewall, tNewUser, tSysInfo,
-		tOwner, tIngress, tNonStdPort, tDNSC2} {
+		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2} {
 		m[t.id] = t.weight
 	}
 	return m

@@ -32,6 +32,8 @@ import (
 	"time"
 )
 
+// === the seams and the server ===
+
 // Frame is one captured screen: Pix holds W*H pixels of 4 bytes each, rows
 // top to bottom with no padding, bytes B, G, R and a fourth that MUST be 0.
 type Frame struct {
@@ -104,6 +106,8 @@ func (s *Server) interval() time.Duration {
 	}
 	return 50 * time.Millisecond
 }
+
+// === serving: accept, handshake, the shared capture ===
 
 // Serve accepts clients on ln until ctx ends, then closes ln and every
 // client and returns. It returns an error at once for a Server that could
@@ -377,6 +381,8 @@ func (cl *clientConn) serve(ctx context.Context) {
 	}
 }
 
+// === the client's messages and input ===
+
 // readLoop handles the client's messages (RFC 6143 7.5) until the connection
 // ends or the client breaks the protocol.
 func (cl *clientConn) readLoop() error {
@@ -494,6 +500,8 @@ func (cl *clientConn) releaseInput() {
 		cl.s.Input.Pointer(cl.px, cl.py, 0)
 	}
 }
+
+// === sending screen updates ===
 
 // updates answers update requests until ctx ends or the connection fails.
 func (cl *clientConn) updates(ctx context.Context) error {

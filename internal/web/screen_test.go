@@ -32,6 +32,8 @@ const (
 	rPass    = "Zk3!q9Rw"
 )
 
+// === the stand-in guest ===
+
 // deskScreen is a 16x12 guest desktop; pixel (3, 2) is B=30 G=20 R=10.
 type deskScreen struct{}
 
@@ -140,6 +142,8 @@ func (r *remote) dials() []string {
 	return slices.Clone(r.dialed)
 }
 
+// === the page's side ===
+
 // page is the Screen tab's side of /api/vnc: the bytes its VNC viewer sends
 // and receives, spoken by hand so the test shares no code with the relay.
 type page struct {
@@ -234,6 +238,8 @@ func (p *page) mustEnd(d time.Duration, why string) {
 		p.t.Fatalf("still open after %v: %s", d, why)
 	}
 }
+
+// === tests ===
 
 // The whole remote Screen tab through the real stack: the page speaks plain
 // RFB with no password, the host authenticates to the guest for it, frames

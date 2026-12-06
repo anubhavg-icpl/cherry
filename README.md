@@ -6,7 +6,9 @@ Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One
 
 ## Demo: a Windows analysis, end to end
 
-[![Watch Cherry analyse Remcos on Windows Server 2025: click to play the video](docs/media/demo-poster.png)](docs/media/demo-windows.mp4)
+[![Cherry analysing Remcos on Windows Server 2025, at 2x speed: click for the full video](docs/media/demo-preview.gif)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@ed003a3/docs/media/demo-windows.mp4)
+
+**[▶ Play the full video (1:28, MP4)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@ed003a3/docs/media/demo-windows.mp4)**. The preview above runs at 2× speed. The video file is also in the repo, at [docs/media/demo-windows.mp4](docs/media/demo-windows.mp4).
 
 The video shows a real Remcos RAT sample analysed on a Windows Server 2025 guest in the isolated AWS lab, offline with fake internet. It was recorded from Cherry's UI with `go run ./dev/record`, and the waiting part is sped up 5×.
 - **The run:** choose the guest and network, submit, then watch the cards arrive live.

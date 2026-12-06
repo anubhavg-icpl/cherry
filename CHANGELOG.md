@@ -6,6 +6,19 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- A simulated user for autorun runs on Windows guests: the agent starts
+  `cherry-agent human` in the console user's session (CreateProcessAsUser,
+  like URL runs) just before the sample, and stops it with the session. It
+  glides the cursor along smooth, randomized curves (pauses only between
+  glides), clicks confirming buttons (OK, Yes, Run, Install, Next, I
+  Agree...; never No/Cancel/Don't/Deny) of dialogs and of the sample's own
+  windows, clicks the bare desktop and scrolls now and then, and backs off
+  for 20 s when the analyst moves the mouse. Lumma Stealer, Formbook and
+  Vidar idled for minutes on lab runs; LummaC2 is documented to wait for
+  cursor movement whose successive 50 ms steps turn less than 45 degrees.
+  The helper's process is never reported nor dumped as the sample's. On by
+  default; `cherry-agent run -human=false` or `CHERRY_AGENT_HUMAN=0` turns
+  it off.
 - Linux process memory dumps for YARA, same contract, caps and schedule as
   Windows (early dumps, the 30 s / 120 s rounds, "end"): `/proc/<pid>/maps`
   picks the regions (executable first, anonymous code included: a UPX-packed

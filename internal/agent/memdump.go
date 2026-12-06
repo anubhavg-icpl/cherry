@@ -154,6 +154,9 @@ type targetRule struct {
 	Sample     string   // the file the agent started
 	Dest       string   // the folder samples are extracted into
 	SystemDirs []string // the OS's dirs (memdumpSystemDirs): their images are targets only in the sample tree
+	// Hidden reports the agent's own helper processes (human.go's
+	// `cherry-agent human`): excluded exactly like Self. nil = none.
+	Hidden func(pid uint32) bool
 }
 
 // underDir reports whether path is dir or inside it. The OS is told by dir:
@@ -212,7 +215,7 @@ func chooseTargets(baseline map[uint32]string, cur []Proc, r targetRule) []Proc 
 		if name, ok := baseline[p.PID]; ok && sameImage(name, p.Name) {
 			continue
 		}
-		if p.PID == 0 || p.PID == r.Self {
+		if p.PID == 0 || p.PID == r.Self || (r.Hidden != nil && r.Hidden(p.PID)) {
 			continue
 		}
 		fresh = append(fresh, p)
@@ -675,7 +678,7 @@ func (a *Agent) startMemdumps(ctx context.Context, wg *sync.WaitGroup, tap *memd
 	}
 	d := &memdumper{a: a, dump: dump, dir: dir, baseline: base, early: early,
 		obs:   make(chan []Proc, memdumpObsQueue),
-		rule:  targetRule{Self: uint32(os.Getpid()), Sample: sample, Dest: a.cfg.Dest, SystemDirs: memdumpSystemDirs()},
+		rule:  targetRule{Self: uint32(os.Getpid()), Hidden: a.hidden.has, Sample: sample, Dest: a.cfg.Dest, SystemDirs: memdumpSystemDirs()},
 		procs: map[uint32]bool{}, rounds: map[string]bool{}, sent: map[string]bool{}}
 	at := a.cfg.MemdumpAt
 	if at == nil {

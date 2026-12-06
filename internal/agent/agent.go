@@ -59,7 +59,11 @@ type Config struct {
 	// MemdumpEarly are each target's early dumps' offsets from when it is
 	// first seen; nil = defaultMemdumpEarly.
 	MemdumpEarly []time.Duration
-	Logf         func(string, ...any)
+	// Human starts the simulated-user helper for autorun sessions
+	// (human.go); nil = none. cmd/cherry-agent sets StartHuman unless
+	// disabled; tests leave it nil so no real cursor moves.
+	Human HumanStarter
+	Logf  func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
@@ -69,6 +73,7 @@ type Agent struct {
 	hostIP string
 	hc     *http.Client
 	upc    *http.Client // dropped-file uploads: up to dropMax bytes, so a longer timeout
+	hidden pidSet       // the agent's helper processes (human.go): never reported as the sample's
 }
 
 func New(cfg Config) (*Agent, error) {
@@ -153,6 +158,7 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	var wg sync.WaitGroup
 	var md *memdumper
 	var tap memdumpTap
+	var human HumanHelper
 	primed := a.startCollectors(cctx, &wg, &tap)
 	if isURL {
 		// Only once every collector has its baseline: a browser started
@@ -173,7 +179,15 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 			if err != nil {
 				a.cfg.Logf("memdump baseline: %v", err)
 			}
-			if started := a.startAutorun(auto); started != "" && err == nil {
+			// The simulated user starts just before the sample, so the
+			// cursor is already moving when an evasive sample first looks;
+			// its PID is hidden before it runs (human.go).
+			human = a.startHuman()
+			started := a.startAutorun(auto)
+			if started == "" {
+				a.stopHuman(human)
+				human = nil
+			} else if err == nil {
 				md = a.startMemdumps(cctx, &wg, &tap, before, started)
 			}
 		case <-ctx.Done():
@@ -192,6 +206,7 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	}
 	stop()
 	wg.Wait()
+	a.stopHuman(human) // collectors are stopped: unhiding its PID now reports nothing
 	// "end" round: only when the agent itself is stopping (service stop,
 	// guest shutdown) while the host still runs the session. When the HOST
 	// ends the session there is nothing to do: it refuses posts and drops
@@ -281,6 +296,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 			a.cfg.Logf("proctree: %v", err)
 			return
 		}
+		procs = a.hidden.drop(procs)
 		// An empty tree is not posted: the host takes the FIRST proctree as the
 		// baseline, so a snapshot taken before explorer starts would blank it.
 		if tree := buildTree(procs, s.TreeRoot); len(tree) > 0 {
@@ -293,6 +309,7 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 			a.cfg.Logf("proc: %v", err)
 			return
 		}
+		procs = a.hidden.drop(procs) // the agent's helper is not the sample's (human.go)
 		tap.see(procs...)
 		tree.observe(procs...) // a sample whose exec event was lost still gets its tree
 		if ev := pd.New(procs); len(ev) > 0 {
@@ -347,6 +364,9 @@ func (a *Agent) startCollectors(ctx context.Context, wg *sync.WaitGroup, tap *me
 			}
 		}
 		report := func(p, parent Proc) {
+			if a.hidden.has(p.PID) {
+				return // the agent's helper (human.go)
+			}
 			// Synchronously, before the watcher reads its next record: the
 			// sample's exec must be in the tree before its forks arrive.
 			tree.observe(p)

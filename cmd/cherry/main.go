@@ -38,6 +38,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/firewall"
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
 	"github.com/anubhavg-icpl/cherry/internal/ids"
+	"github.com/anubhavg-icpl/cherry/internal/malcfg"
 	"github.com/anubhavg-icpl/cherry/internal/netguard"
 	"github.com/anubhavg-icpl/cherry/internal/pcap"
 	"github.com/anubhavg-icpl/cherry/internal/session"
@@ -99,7 +100,11 @@ func run(root string) error {
 	}
 	// The same scanners see the guest's drops and the submitted sample's own
 	// files (web/samplefiles.go), each recording into the session it names.
-	scan := scanDrops(yaraScanner(cfg, store), capaQueue(ctx, store))
+	// ORDER MATTERS: YARA runs before the configuration hook because it tells
+	// that hook (cfgScan.Named) which family a memory dump holds; without the
+	// name the hook reads only PE files. scanDrops runs its hooks in sequence.
+	cfgScan := &malcfg.Scanner{Record: store.AppendTo, Logf: log.Printf}
+	scan := scanDrops(yaraScanner(cfg, store, cfgScan.Named), capaQueue(ctx, store), cfgScan.Scan)
 	guest.ScanDrop = scan
 	// Only record while a session runs: installs and idle guests also
 	// browse and resolve (Windows Update), and that noise belongs to no session.
@@ -244,7 +249,9 @@ func serve(name string, s *http.Server) error {
 }
 
 // scanDrops runs every configured scanner on a newly stored file: a guest
-// drop or one of the submitted sample's files.
+// drop or one of the submitted sample's files. They run one after the other,
+// in the order given: a later scanner may depend on an earlier one's result
+// (the configuration hook reads what YARA named, see run).
 func scanDrops(scanners ...func(id, path, sum string)) func(id, path, sum string) {
 	var on []func(id, path, sum string)
 	for _, s := range scanners {
@@ -291,8 +298,10 @@ func capaQueue(ctx context.Context, store *session.Store) func(id, path, sum str
 
 // yaraScanner compiles the analyst's rules (config.YaraDir) with YARA-X's
 // `yr` and returns the drop hook that records matches as "yara" events
-// (#31); nil when yr or rules are missing (logged, runs work without).
-func yaraScanner(cfg config.Config, store *session.Store) func(id, path, sum string) {
+// (#31) and passes the names YARA gave the file to named (the malware
+// configuration hook, #39); nil when yr or rules are missing (logged, runs
+// work without).
+func yaraScanner(cfg config.Config, store *session.Store, named func(id, sum string, names []string)) func(id, path, sum string) {
 	exe, err := exec.LookPath("yr")
 	if err != nil {
 		log.Printf("warning: yr (YARA-X) not on PATH: dropped files are not scanned with YARA")
@@ -317,17 +326,44 @@ func yaraScanner(cfg config.Config, store *session.Store) func(id, path, sum str
 			log.Printf("yara: %s: %v", sum, err)
 			return
 		}
-		if len(ms) == 0 {
-			return
-		}
-		b, _ := json.Marshal(struct {
-			SHA256  string
-			Matches []yarascan.Match
-		}{sum, ms})
-		if err := store.AppendTo(id, "yara", b); err != nil {
-			log.Printf("yara: record %s: %v", sum, err)
+		recordYara(store.AppendTo, named, id, sum, ms)
+	}
+}
+
+// recordYara records a file's matches as a "yara" event and tells the
+// configuration hook what YARA called it. The event goes first, so a card
+// never gets a configuration before the match that explains the scan.
+func recordYara(appendTo func(id, typ string, data []byte) error, named func(id, sum string, names []string), id, sum string, ms []yarascan.Match) {
+	if len(ms) == 0 {
+		return
+	}
+	b, _ := json.Marshal(struct {
+		SHA256  string
+		Matches []yarascan.Match
+	}{sum, ms})
+	if err := appendTo(id, "yara", b); err != nil {
+		log.Printf("yara: record %s: %v", sum, err)
+	}
+	if named != nil {
+		named(id, sum, familyNames(ms))
+	}
+}
+
+// familyNames is what YARA called a file, for malcfg to decide which
+// family's extractor applies: each match's family (CAPE's cape_type) and its
+// rule name, without repeats.
+func familyNames(ms []yarascan.Match) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range ms {
+		for _, n := range []string{m.Family, m.Rule} {
+			if n != "" && !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
 		}
 	}
+	return out
 }
 
 // idsPass joins the analyst's Suricata rules (config.SuricataDir) and

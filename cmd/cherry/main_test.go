@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/anubhavg-icpl/cherry/internal/config"
+	"github.com/anubhavg-icpl/cherry/internal/yarascan"
 )
 
 func repoCfg(t *testing.T) config.Config {
@@ -87,5 +88,52 @@ func TestOfflineVMExplainsEveryActionAndOpensNoGuestPort(t *testing.T) {
 func TestRemoteHostNeedsNoQEMU(t *testing.T) {
 	if _, err := checkRequirements(repoCfg(t), lookPathExcept("qemu-img", "vncviewer"), true); err != nil {
 		t.Fatalf("remote host refused: %v", err)
+	}
+}
+
+// #39: the configuration hook reads what YARA named, so YARA's hook has to
+// have finished first. scanDrops is what keeps that true: one scanner after
+// the other, in the order given, a missing (nil) one skipped.
+func TestScanDropsRunsScannersOneAfterAnotherInTheOrderGiven(t *testing.T) {
+	var order []string
+	hook := func(name string) func(id, path, sum string) {
+		return func(id, path, sum string) { order = append(order, name+":"+id+":"+path+":"+sum) }
+	}
+	scanDrops(hook("yara"), nil, hook("capa"), hook("config"))("s1", "/p", "h")
+	if got := strings.Join(order, " "); got != "yara:s1:/p:h capa:s1:/p:h config:s1:/p:h" {
+		t.Fatalf("order = %s", got)
+	}
+	if scanDrops(nil, nil) != nil {
+		t.Fatal("no scanners must give no hook (the guest API treats nil as none)")
+	}
+}
+
+func TestRecordYaraRecordsTheEventBeforeNamingTheFamiliesAndNamesNothingWithoutMatches(t *testing.T) {
+	var calls []string
+	appendTo := func(id, typ string, data []byte) error {
+		calls = append(calls, "append:"+id+":"+typ+":"+string(data))
+		return nil
+	}
+	named := func(id, sum string, names []string) {
+		calls = append(calls, "named:"+id+":"+sum+":"+strings.Join(names, ","))
+	}
+
+	recordYara(appendTo, named, "s1", "h", nil)
+	if len(calls) != 0 {
+		t.Fatalf("no matches: %v", calls)
+	}
+	recordYara(appendTo, named, "s1", "h", []yarascan.Match{{Rule: "CAPE_Remcos", Family: "Remcos"}, {Rule: "generic_rat"}})
+	if len(calls) != 2 || !strings.HasPrefix(calls[0], `append:s1:yara:{"SHA256":"h","Matches":[{"rule":"CAPE_Remcos"`) ||
+		calls[1] != "named:s1:h:Remcos,CAPE_Remcos,generic_rat" {
+		t.Fatalf("calls = %q", calls)
+	}
+	// A failed append (the session is gone) is logged, and a nil named is allowed.
+	recordYara(func(string, string, []byte) error { return errors.New("gone") }, nil, "s1", "h", []yarascan.Match{{Rule: "r"}})
+}
+
+func TestFamilyNamesListsFamilyAndRuleOnce(t *testing.T) {
+	got := familyNames([]yarascan.Match{{Rule: "a", Family: "Remcos"}, {Rule: "b", Family: "Remcos"}, {Rule: "a"}, {}})
+	if strings.Join(got, ",") != "Remcos,a,b" {
+		t.Fatalf("names = %v", got)
 	}
 }

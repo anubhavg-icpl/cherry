@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anubhavg-icpl/cherry/internal/analysis"
 	"github.com/anubhavg-icpl/cherry/internal/staticinfo"
 )
 
@@ -71,5 +73,34 @@ func TestSubmittedPEGetsAStaticEvent(t *testing.T) {
 	}
 	if strings.Join(types, ",") != "samplefile,static" || st.SHA256 != sf.SHA256 || st.Format != "PE32+" || st.PE == nil {
 		t.Fatalf("events %v, samplefile %+v, static %s %+v", types, sf, st.Format, st.PE)
+	}
+}
+
+// A lane the UI has no section for is data the analyst never sees: the
+// configuration lane (#39) would be in every JSON response and on no screen.
+// Every card lane of analysis.View needs its row, its counter and its
+// empty-state entry in index.html.
+func TestEveryCardLaneOfTheViewHasASectionInTheUI(t *testing.T) {
+	page, err := staticFS.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanes := 0
+	typ := reflect.TypeOf(analysis.View{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if f.Type != reflect.TypeOf([]analysis.Card{}) {
+			continue
+		}
+		lanes++
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		for _, want := range []string{`id="row-` + name + `"`, `id="n-` + name + `"`, `["` + name + `", "`} {
+			if !strings.Contains(string(page), want) {
+				t.Errorf("lane %q (View.%s): index.html lacks %s", name, f.Name, want)
+			}
+		}
+	}
+	if lanes != 8 { // proc reg net http dns file ids config: a new lane should come with this number
+		t.Errorf("View has %d card lanes, this test knows 8", lanes)
 	}
 }

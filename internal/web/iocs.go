@@ -20,6 +20,10 @@ import (
 type IOCValue struct {
 	Value    string `json:"value"`
 	Defanged string `json:"defanged"`
+	// Note says where the value comes from when that is more than the run's
+	// traffic: a C2 server named by a malware configuration (#39). Text
+	// only; omitted otherwise.
+	Note string `json:"note,omitempty"`
 }
 
 // IOCFile is a hashed file: the sample, one of its zip entries, or a drop.
@@ -47,7 +51,7 @@ func iocList(id string, io export.IOCs) IOCList {
 	vals := func(in []string) []IOCValue {
 		out := make([]IOCValue, 0, len(in))
 		for _, v := range in {
-			out = append(out, IOCValue{Value: v, Defanged: export.Defang(v)})
+			out = append(out, IOCValue{Value: v, Defanged: export.Defang(v), Note: io.C2Note(v)})
 		}
 		return out
 	}

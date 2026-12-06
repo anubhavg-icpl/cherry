@@ -61,9 +61,9 @@ code, .mono { font-family:ui-monospace, monospace; font-size:12.5px; }
 {{if .Files}}<h3>File hashes (SHA-256)</h3>
 <table>{{range .Files}}<tr><td class="mono">{{.SHA256}}</td><td>{{.Name}}{{if .Dropped}} (dropped){{else if .FromSampleFile}} (in the sample){{else}} (sample){{end}}</td></tr>{{end}}</table>{{end}}
 {{if .IPs}}<h3>IP addresses</h3>
-<table>{{range .IPs}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
+<table>{{range .IPs}}<tr><td class="mono">{{.Defanged}}</td><td>{{.Note}}</td></tr>{{end}}</table>{{end}}
 {{if .Domains}}<h3>Domains</h3>
-<table>{{range .Domains}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
+<table>{{range .Domains}}<tr><td class="mono">{{.Defanged}}</td><td>{{.Note}}</td></tr>{{end}}</table>{{end}}
 {{if .URLs}}<h3>URLs</h3>
 <table>{{range .URLs}}<tr><td class="mono">{{.Defanged}}</td></tr>{{end}}</table>{{end}}
 {{else}}<p class="none">No indicators: no hashed files and no public addresses, domains or URLs.</p>{{end}}{{end}}

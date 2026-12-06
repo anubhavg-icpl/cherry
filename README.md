@@ -65,6 +65,7 @@ The host analyses what the guest sends:
 - **YARA** scans the submitted file, every dropped file and every memory dump. A rule that names a malware family makes the run malicious and names the family. Optionally add CAPEv2's family rules with `just yara-cape`.
 - **Static information** for PE and ELF files: sections with entropy, imports, imphash, packer hints. The file is read on the host and never run.
 - **capa** describes the capabilities of the dropped executables.
+- **Malware configuration** (Remcos so far): the C2 servers and settings a family keeps inside its own file, read on the host from every PE file the run stores (the sample's files and the guest's drops) and, when YARA names Remcos, from its memory dumps. Its C2 hosts join the IOCs and the STIX and MISP exports. The reader is built from published research and tested on synthetic files only, not yet on a real sample.
 - **Suricata** checks the packet capture.
 - **ATT&CK rules** explain every tag they set.
 - **The verdict** (none, suspicious or malicious) lists the techniques that produced it.
@@ -100,7 +101,7 @@ The host is Linux. Cherry can drive guests in two ways:
 
 - **No Windows desktop view for cloud guests.** With remote guests (cloud instances), Cherry gets no screen: the Screen tab and the replay screenshots stay empty, so you see the analysis but not the Windows desktop. Local libvirt guests have both. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40); an interactive Windows and Linux desktop for cloud guests is planned in [#44](https://github.com/anubhavg-icpl/cherry/issues/44).)
 - **Some samples stay dormant offline** (Lumma and Formbook in the lab). They likely need their live C2 before they act; "Internet, recorded" runs are not evaluated yet. ([#38](https://github.com/anubhavg-icpl/cherry/issues/38))
-- **No malware configuration extraction yet.** Families are named, but their C2 addresses and keys are not parsed out of the memory dumps. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
+- **Malware configuration extraction covers Remcos only, and is unverified on real samples.** Other families are named but their C2 addresses and keys are not parsed out. The Remcos reader follows published descriptions of the format and has been run only on synthetic files. From a memory dump it finds a configuration only if the dump kept the PE headers and the resource section. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
 - **Packer detection is checked on real files for UPX only.** UPX-packed PE and ELF files are tested; MPRESS and the other packers (ASPack, Petite, PECompact, NsPack, VMProtect, Themida) are matched by section name and were never tried on a real packed file. ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))
 - **Linux loaders get no family name.** First-stage loaders such as the Mirai and Gafgyt samples don't match the full-bot rules. ([#43](https://github.com/anubhavg-icpl/cherry/issues/43))
 - **No macOS guests.** Apple's license allows macOS VMs only on Apple hardware.

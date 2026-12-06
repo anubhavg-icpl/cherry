@@ -66,10 +66,10 @@ func MISP(id string, gen time.Time, iocs IOCs) ([]byte, error) {
 		}
 	}
 	for _, d := range iocs.Domains {
-		add("domain", "Network activity", d, "Domain the sample looked up")
+		add("domain", "Network activity", d, iocs.describe(d, "Domain the sample looked up"))
 	}
 	for _, ip := range iocs.IPs {
-		add("ip-dst", "Network activity", ip, "Address the sample contacted")
+		add("ip-dst", "Network activity", ip, iocs.describe(ip, "Address the sample contacted"))
 	}
 	for _, u := range iocs.URLs {
 		add("url", "Network activity", u, "URL the sample requested")

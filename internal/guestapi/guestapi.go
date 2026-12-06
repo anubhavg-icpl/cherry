@@ -55,9 +55,9 @@ type Server struct {
 	CACert         []byte                             // DER; nil disables /ca.cer
 	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
 	DropsDir       func(session string) string        // config.DropsDir; nil refuses drops
-	// ScanDrop scans a newly stored drop (#31: YARA) and records what it
-	// finds in session id; called once per distinct content, before the
-	// reply. nil = none.
+	// ScanDrop scans a newly stored drop (#31: YARA, capa, malware
+	// configuration extraction #39) and records what it finds in session id;
+	// called once per distinct content, before the reply. nil = none.
 	ScanDrop func(id, path, sha256 string)
 	Logf     func(string, ...any)
 
@@ -226,14 +226,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 // post a fake "yara" match or "samplefile" and steer the verdict.
 // hostOnly are the event types the host records itself: guest binding
 // (session/guest.go), sample info (web/run.go), sample files and their
-// static information (web/samplefiles.go), YARA/capa/IDS results
-// (cmd/cherry), proxy and DNS records (internal/capture) and drops
-// (drop.go). analysis trusts them as
+// static information (web/samplefiles.go), YARA/capa/IDS results and
+// extracted malware configurations (cmd/cherry, internal/malcfg), proxy and
+// DNS records (internal/capture) and drops (drop.go). analysis trusts them as
 // host-written, so a guest post of any of them is refused. Keep this list in
 // step with every Store.Append/AppendTo type outside this handler.
 var hostOnly = map[string]bool{
 	"guest": true, "sample": true, "samplefile": true, "static": true, "yara": true, "capa": true,
-	"ids": true, "httpdump": true, "dns": true, "drop": true,
+	"malconfig": true, "ids": true, "httpdump": true, "dns": true, "drop": true,
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {

@@ -13,14 +13,25 @@
 //   - Deterministic: IOCs are deduplicated and sorted, and every STIX/MISP
 //     id is a UUIDv5 of the session and the value, so exporting a session
 //     twice gives identical files that SOC tools deduplicate.
+//   - C2 servers named by a malware configuration (#39, the View's Config
+//     lane) are indicators like observed traffic, under the same address
+//     rules, and are told apart only in their description: a configuration
+//     says where the sample would call home, which a short or offline run
+//     may never have tried, so "the sample contacted it" would be a claim
+//     nobody checked. The host text in a configuration is the sample's own
+//     bytes, so it is held to a strict hostname syntax here before it can
+//     become something a SOC blocks.
 package export
 
 import (
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/anubhavg-icpl/cherry/internal/analysis"
@@ -47,6 +58,49 @@ type IOCs struct {
 	IPs        []string
 	URLs       []string
 	Techniques []Technique
+	// C2 marks the IPs and Domains entries that a malware configuration also
+	// names (#39), keyed by the value as listed there. nil = none.
+	C2 map[string]C2Info
+}
+
+// C2Info says an IP or domain indicator is a C2 server of a malware
+// configuration.
+type C2Info struct {
+	Families []string // sorted, deduplicated: the families whose configuration names it
+	Ports    []int    // sorted, deduplicated
+	Observed bool     // the run's own traffic (network, DNS, HTTP) reached it too
+}
+
+// C2Note says in words that value (an entry of IPs or Domains) is a C2 server
+// named by a malware configuration; "" when no configuration names it.
+func (i IOCs) C2Note(value string) string {
+	c, ok := i.C2[value]
+	if !ok {
+		return ""
+	}
+	text := "C2 server in the " + strings.Join(c.Families, "/") + " configuration"
+	if len(c.Ports) > 0 {
+		ports := make([]string, len(c.Ports))
+		for n, p := range c.Ports {
+			ports[n] = strconv.Itoa(p)
+		}
+		text += " (port " + strings.Join(ports, ", ") + ")"
+	}
+	return text
+}
+
+// describe is the description STIX and MISP give an IP or domain indicator:
+// seen is the usual one ("Address the sample contacted"), kept when the
+// value was observed; a configuration-only C2 gets its own wording.
+func (i IOCs) describe(value, seen string) string {
+	note := i.C2Note(value)
+	switch {
+	case note == "":
+		return seen
+	case i.C2[value].Observed:
+		return seen + "; " + note
+	}
+	return note
 }
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -157,6 +211,44 @@ func Collect(v analysis.View) IOCs {
 		}
 		urls.add(u.String())
 	}
+	// What the run's traffic reached, before any configuration adds to the
+	// sets: Observed must not turn true because an earlier configuration
+	// named the same server.
+	trafficIPs, trafficDomains := maps.Clone(ips), maps.Clone(domains)
+	for _, c := range v.Config {
+		if c.Config == nil {
+			continue
+		}
+		fam := familyName(c.Config.Family)
+		for _, srv := range c.Config.C2 {
+			value, isIP, ok := c2Indicator(srv.Host)
+			if !ok || srv.Port < 1 || srv.Port > 65535 {
+				continue
+			}
+			list, traffic := domains, trafficDomains
+			if isIP {
+				list, traffic = ips, trafficIPs
+			}
+			if out.C2 == nil {
+				out.C2 = map[string]C2Info{}
+			}
+			info := out.C2[value]
+			info.Observed = info.Observed || traffic[value]
+			if !slices.Contains(info.Families, fam) {
+				info.Families = append(info.Families, fam)
+			}
+			if !slices.Contains(info.Ports, srv.Port) {
+				info.Ports = append(info.Ports, srv.Port)
+			}
+			out.C2[value] = info
+			list.add(value)
+		}
+	}
+	for value, info := range out.C2 {
+		slices.Sort(info.Families)
+		slices.Sort(info.Ports)
+		out.C2[value] = info
+	}
 	out.Domains, out.IPs, out.URLs = domains.sorted(), ips.sorted(), urls.sorted()
 
 	seen := map[string]bool{}
@@ -200,6 +292,59 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737
 	netip.MustParsePrefix("203.0.113.0/24"),  // RFC 5737
 	netip.MustParsePrefix("2001:db8::/32"),   // RFC 3849 documentation
+}
+
+// c2Indicator turns the host of a configuration's C2 entry into an indicator
+// value: a public IP literal (isIP), or a domain with a strict hostname
+// syntax. ok is false for anything else, which stays on the card as text.
+func c2Indicator(host string) (value string, isIP, ok bool) {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if a, err := netip.ParseAddr(host); err == nil {
+		if !public(a) {
+			return "", false, false
+		}
+		return a.Unmap().String(), true, true
+	}
+	if validHostname(host) && isDomain(host) {
+		return host, false, true
+	}
+	return "", false, false
+}
+
+// validHostname: LDH labels (RFC 1123 section 2.1) of 1-63 characters, at
+// least two of them, 253 in all, and a top label that is not all digits
+// (that is a malformed address, not a name). Underscores are tolerated in
+// the labels before the last: they occur in real DNS names, and a
+// configuration that has one should still be listed.
+func validHostname(h string) bool {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for n, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' && n < len(labels)-1) {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// familyName bounds a family name taken from the view: it is written into
+// descriptions that SOC tools show.
+func familyName(f string) string {
+	if r := []rune(f); len(r) > 64 {
+		f = string(r[:64])
+	}
+	return f
 }
 
 func isDomain(d string) bool {

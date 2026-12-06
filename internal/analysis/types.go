@@ -17,7 +17,7 @@ type KV struct {
 // Card is one observation (a process start, registry write, connection or
 // HTTP request).
 type Card struct {
-	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http" | "dns" | "file" | "ids"
+	Kind    string `json:"kind"`    // "proc" | "reg" | "net" | "http" | "dns" | "file" | "ids" | "config"
 	At      int64  `json:"at"`      // seconds since the session's first event
 	Title   string `json:"title"`   // short headline
 	Fields  []KV   `json:"fields"`  // shown on the card (values truncated for display)
@@ -32,6 +32,9 @@ type Card struct {
 	Yara []YaraMatch `json:"yara,omitempty"`
 	// Capa: what this file's content can do, per capa (#33); static.
 	Capa []CapaCapability `json:"capa,omitempty"`
+	// Config: the structured side of a "config" card (malconfig.go), for
+	// the exports; the rows in Fields and Detail are its display form.
+	Config *ConfigInfo `json:"config,omitempty"`
 	// PID: the guest process this event itself names (proc Id, net
 	// OwningProcess, memdump PID), canonical decimal; "" when the event
 	// names none (reg, file, dns, http never do). The process tree's
@@ -65,7 +68,8 @@ type View struct {
 	HTTP     []Card          `json:"http"`
 	DNS      []Card          `json:"dns"`
 	File     []Card          `json:"file"`
-	IDS      []Card          `json:"ids"` // Suricata alerts over the run's capture (#30), placed at their packet time
+	IDS      []Card          `json:"ids"`    // Suricata alerts over the run's capture (#30), placed at their packet time
+	Config   []Card          `json:"config"` // malware configurations the host extracted (#39, malconfig.go); never null
 	Tree     []ProcNode      `json:"tree"`
 	Matrix   []MatrixColumn  `json:"matrix"`           // ATT&CK by tactic over this view's cards (#32, matrix.go)
 	Sample   json.RawMessage `json:"sample,omitempty"` // sample.Info recorded by the host at run start

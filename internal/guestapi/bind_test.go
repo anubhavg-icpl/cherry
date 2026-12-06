@@ -168,8 +168,9 @@ func TestGuestCannotForgeTheHostsGuestRecord(t *testing.T) {
 	id, _ := e.st.Start()
 	e.do(guestA, "GET", "/currentsession", "")
 	// Every type the host writes itself: a forged "yara" or "samplefile"
-	// would otherwise let the sample choose its own verdict.
-	for _, typ := range []string{"guest", "sample", "samplefile", "static", "yara", "capa", "ids", "httpdump", "dns", "drop"} {
+	// would otherwise let the sample choose its own verdict, and a forged
+	// "malconfig" would put addresses of its choosing into the IOC exports.
+	for _, typ := range []string{"guest", "sample", "samplefile", "static", "yara", "capa", "malconfig", "ids", "httpdump", "dns", "drop"} {
 		if code, _ := e.do(guestA, "POST", "/api/post/"+typ, `{"IP":"10.77.2.250"}`); code != http.StatusBadRequest {
 			t.Fatalf("forged %s record: %d, want 400", typ, code)
 		}

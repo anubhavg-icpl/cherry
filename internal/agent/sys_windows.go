@@ -25,7 +25,9 @@ type winSources struct{}
 
 // SystemSources returns the live observers for this OS.
 func SystemSources() Sources {
-	return Sources{Procs: winSources{}, Net: winSources{}, Reg: regSource{}, TreeRoot: windowsTreeRoot}
+	execs, files := kernelSources() // ETW (#37); nil on a 32-bit agent
+	return Sources{Procs: winSources{}, Net: winSources{}, Reg: regSource{}, TreeRoot: windowsTreeRoot,
+		Execs: execs, FileWrites: files}
 }
 
 // DefaultHome is the installing user's profile (the installer runs elevated

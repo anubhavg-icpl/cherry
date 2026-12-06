@@ -18,6 +18,15 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Windows guests report every process start and file write from the
+  kernel's own trace (#37, ETW "NT Kernel Logger", read through TDH): the
+  command line comes in the event, so a process that lived milliseconds
+  is reported in full; a file written and deleted at once is reported as
+  created ("deleted before it could be read"). Needs an elevated agent;
+  otherwise polling only. Verified on Windows Server 2022 and 2025.
+- Process events from a poll and from the kernel are matched by PID and
+  image name, not path (#37): seen reporting a process twice, or dropping
+  its command line, when the kernel event arrived after the process exited.
 - Linux guests report every process start as it happens (#36): the agent
   subscribes to the kernel's process connector (netlink, no eBPF objects,
   no new dependency), so processes that live a few milliseconds, far below

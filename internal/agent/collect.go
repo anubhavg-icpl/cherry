@@ -48,25 +48,54 @@ type procKey struct {
 	path string
 }
 
-// procDiff is shared by the poller and the exec watcher (#36), hence mu.
+// procDiff is shared by the poller and the exec watcher (#36, #37), hence mu.
+//
+// The two see a process at different moments, so they are matched by PID
+// and image name, never by path: an exec event can arrive after the
+// process exited (ETW buffers, ~1 s), with no path, while a poll caught it
+// alive with one (seen reporting it twice on Windows Server 2025), or a
+// poll caught it exiting and read neither path nor command line (seen
+// dropping the exec event, which has the command line).
 type procDiff struct {
 	mu     sync.Mutex
-	seen   map[procKey]bool
+	seen   map[procKey]bool // the last poll, plus exec reports: what New diffs against
+	ident  map[uint32]procIdent
+	prev   map[uint32]procIdent // the poll before: an exec event can be a poll late
 	primed bool
 }
 
+// procIdent is what a poll or exec report knew about a PID.
+type procIdent struct {
+	name    string
+	withCmd bool // its command line was read: a report with it is complete
+}
+
+// sameImage compares image names; the NT kernel's ImageFileName is cut to
+// 14 characters (EPROCESS.ImageFileName, UCHAR[15]), Toolhelp's is not.
+func sameImage(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	return strings.EqualFold(a, b) || (len(a) >= 14 && len(b) >= len(a) && strings.EqualFold(b[:len(a)], a))
+}
+
 // Saw records a process the exec watcher reported. True means report it:
-// the baseline exists and neither the last poll nor the watcher had it.
-// A process still alive at the next poll is then in that poll's previous
-// set, so the poller does not report it again.
+// the baseline exists and no poll (this one or the last) nor exec report
+// already has it complete. It is added to seen so a poll that still finds
+// it alive does not report it again.
 func (d *procDiff) Saw(p Proc) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	k := procKey{p.PID, p.Name, p.Path}
-	if !d.primed || d.seen[k] {
+	if !d.primed {
 		return false
 	}
-	d.seen[k] = true
+	for _, m := range []map[uint32]procIdent{d.ident, d.prev} {
+		if id, ok := m[p.PID]; ok && id.withCmd && sameImage(id.name, p.Name) {
+			return false
+		}
+	}
+	d.seen[procKey{p.PID, p.Name, p.Path}] = true
+	d.ident[p.PID] = procIdent{p.Name, true}
 	return true
 }
 
@@ -86,12 +115,15 @@ func (d *procDiff) New(cur []Proc) []ProcEvent {
 	defer d.mu.Unlock()
 	next := make(map[procKey]bool, len(cur))
 	byPID := make(map[uint32]Proc, len(cur))
+	ident := make(map[uint32]procIdent, len(cur))
 	for _, p := range cur {
 		next[procKey{p.PID, p.Name, p.Path}] = true
 		byPID[p.PID] = p
+		ident[p.PID] = procIdent{p.Name, p.Cmdline != ""}
 	}
 	prev, primed := d.seen, d.primed
 	d.seen, d.primed = next, true
+	d.prev, d.ident = d.ident, ident
 	if !primed {
 		return nil
 	}

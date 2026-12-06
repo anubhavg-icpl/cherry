@@ -21,6 +21,7 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -67,7 +68,8 @@ type fileScanner struct {
 	mu       sync.Mutex
 	roots    []FileRoot
 	prev     map[string]fileInfo
-	capped   bool // the cap was already reported this session
+	capped   bool            // the cap was already reported this session
+	gone     map[string]bool // pushed paths already deleted (pushedGone)
 	uploaded map[string]bool
 }
 
@@ -197,6 +199,9 @@ func (s *fileScanner) pushed(p string) (FileEvent, bool) {
 		return FileEvent{}, false
 	}
 	st, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s.pushedGone(p)
+	}
 	if err != nil || !st.Mode().IsRegular() {
 		return FileEvent{}, false
 	}
@@ -215,6 +220,23 @@ func (s *fileScanner) pushed(p string) (FileEvent, bool) {
 	}
 	s.prev[p] = fi
 	return describe(action, p, fi), true
+}
+
+// pushedGone: the file was written and is already deleted when its event
+// is handled (Windows ETW arrives about a second late). Its path is still
+// evidence: reported once as created, without content. A path the scanner
+// knows is left to the scan, which reports it deleted.
+func (s *fileScanner) pushedGone(p string) (FileEvent, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, seen := s.prev[p]; s.prev == nil || seen || s.gone[p] {
+		return FileEvent{}, false
+	}
+	if s.gone == nil || len(s.gone) >= fileScanMax {
+		s.gone = map[string]bool{} // bounded: a create/delete loop must not grow it
+	}
+	s.gone[p] = true
+	return FileEvent{Action: "created", Path: p, Note: "deleted before it could be read"}, true
 }
 
 // sortEvents orders by path so posts are deterministic (map order is not).

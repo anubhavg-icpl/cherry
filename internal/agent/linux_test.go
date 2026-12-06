@@ -1,3 +1,9 @@
+//go:build !windows
+
+// The Linux guest's observers (procfs, persistence files, Firefox policy)
+// build everywhere, but these tests assert Linux paths ("/etc/..."), which
+// filepath renders with backslashes on Windows: run on the Windows guest's
+// test binary (#37's AWS run) they failed before any change. Not Windows.
 package agent
 
 import (

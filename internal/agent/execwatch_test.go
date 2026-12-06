@@ -121,3 +121,34 @@ func TestExecBeforeTheBaselineIsNotReported(t *testing.T) {
 		t.Fatal("after the baseline: new once, then known")
 	}
 }
+
+// Seen on Windows Server 2025 (#37): exec events arrive after the poll
+// that caught the same process, so they must match it by PID and image,
+// whatever path each side could read.
+func TestExecEventMatchesThePollByPIDAndImage(t *testing.T) {
+	var d procDiff
+	d.New(nil)
+	cmd := Proc{PID: 7, Name: "cmd.exe", Path: `C:\Windows\System32\cmd.exe`, Cmdline: "cmd /c x"}
+	d.New([]Proc{cmd})
+	if d.Saw(Proc{PID: 7, Name: "cmd.exe", Cmdline: "cmd /c x"}) { // exited by now: no path
+		t.Fatal("reported twice: once by the poll, once by the late exec event")
+	}
+	d.New(nil) // it exited; the event is a poll late
+	if d.Saw(Proc{PID: 7, Name: "cmd.exe", Cmdline: "cmd /c x"}) {
+		t.Fatal("reported twice after one more poll")
+	}
+	// A poll that caught a process exiting read no command line: the exec
+	// event, which has it, still goes out.
+	d.New([]Proc{{PID: 8, Name: "cmd.exe"}})
+	if !d.Saw(Proc{PID: 8, Name: "cmd.exe", Cmdline: "cmd /c cherry-flash-1"}) {
+		t.Fatal("exec event dropped because an incomplete poll entry matched")
+	}
+	// The kernel's image name is cut to 14 characters.
+	d.New([]Proc{{PID: 9, Name: "averylongname-installer.exe", Path: `C:\x`, Cmdline: "i"}})
+	if d.Saw(Proc{PID: 9, Name: "averylongname-", Cmdline: "i"}) {
+		t.Fatal("truncated kernel image name not matched")
+	}
+	if !d.Saw(Proc{PID: 9, Name: "other.exe", Cmdline: "o"}) {
+		t.Fatal("a reused PID with another image is a new process")
+	}
+}

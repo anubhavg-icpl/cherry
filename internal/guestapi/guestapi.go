@@ -221,8 +221,20 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 // (the proxy drops traffic outside a session for the same reason). Posts
 // still count as keepalives. 409 tells a real agent the session is over.
 //
-// Only the session's guest may post (bind.go); "guest" is the host's own
-// record of who that is and is never accepted from a guest.
+// Only the session's guest may post (bind.go), and never a type the host
+// writes itself (hostOnly): the guest runs malware, which could otherwise
+// post a fake "yara" match or "samplefile" and steer the verdict.
+// hostOnly are the event types the host records itself: guest binding
+// (session/guest.go), sample info (web/run.go), sample files
+// (web/samplefiles.go), YARA/capa/IDS results (cmd/cherry), proxy and DNS
+// records (internal/capture) and drops (drop.go). analysis trusts them as
+// host-written, so a guest post of any of them is refused. Keep this list in
+// step with every Store.Append/AppendTo type outside this handler.
+var hostOnly = map[string]bool{
+	"guest": true, "sample": true, "samplefile": true, "yara": true, "capa": true,
+	"ids": true, "httpdump": true, "dns": true, "drop": true,
+}
+
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	_, err := s.sessionFor(r)
 	s.touch(err)
@@ -231,7 +243,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	typ := r.PathValue("typ")
-	if typ == "guest" {
+	if hostOnly[typ] {
 		http.Error(w, "event type reserved for the host", http.StatusBadRequest)
 		return
 	}

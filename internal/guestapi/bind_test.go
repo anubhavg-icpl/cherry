@@ -167,8 +167,12 @@ func TestGuestCannotForgeTheHostsGuestRecord(t *testing.T) {
 	e := newBindEnv(t)
 	id, _ := e.st.Start()
 	e.do(guestA, "GET", "/currentsession", "")
-	if code, _ := e.do(guestA, "POST", "/api/post/guest", `{"IP":"10.77.2.250"}`); code != http.StatusBadRequest {
-		t.Fatalf("forged guest record: %d, want 400", code)
+	// Every type the host writes itself: a forged "yara" or "samplefile"
+	// would otherwise let the sample choose its own verdict.
+	for _, typ := range []string{"guest", "sample", "samplefile", "yara", "capa", "ids", "httpdump", "dns", "drop"} {
+		if code, _ := e.do(guestA, "POST", "/api/post/"+typ, `{"IP":"10.77.2.250"}`); code != http.StatusBadRequest {
+			t.Fatalf("forged %s record: %d, want 400", typ, code)
+		}
 	}
 	if evs, _ := e.st.Load(id); len(evs) != 1 {
 		t.Fatalf("events = %+v, want only the host's record", evs)

@@ -33,6 +33,9 @@ type ProcEvent struct {
 	ParentProcessName string `json:"ParentProcessName,omitempty"`
 	ParentProcessId   uint32 `json:"ParentProcessId,omitempty"`
 	CommandLine       string `json:"CommandLine,omitempty"`
+	// Note: why the record is partial (Linux exec watcher, readExec). Not
+	// read by internal/analysis; it stays in the stored event for replay.
+	Note string `json:"Note,omitempty"`
 }
 
 func baseName(exe string) string {
@@ -68,6 +71,7 @@ type procDiff struct {
 type procIdent struct {
 	name    string
 	withCmd bool // its command line was read: a report with it is complete
+	ppid    uint32
 }
 
 // sameImage compares image names; the NT kernel's ImageFileName is cut to
@@ -81,8 +85,18 @@ func sameImage(a, b string) bool {
 
 // Saw records a process the exec watcher reported. True means report it:
 // the baseline exists and no poll (this one or the last) nor exec report
-// already has it complete. It is added to seen so a poll that still finds
-// it alive does not report it again.
+// already has it as complete as this one. It is added to seen so a poll
+// that still finds it alive does not report it again.
+//
+// Partial records (Linux, readExec) match differently:
+//   - no command line: any earlier record of that PID and image already
+//     said as much. Linux comm is cut to 15 bytes, which sameImage's
+//     14-character prefix rule covers.
+//   - noteGone: Name is the PARENT's, so the image cannot match; the PID
+//     plus the parent from the fork event identify it instead (a second
+//     exec of the same gone PID, e.g. systemd-executor then the unit).
+//     A PID reused under the same parent within two polls would be
+//     dropped: rarer than the duplicate it prevents.
 func (d *procDiff) Saw(p Proc) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -90,18 +104,31 @@ func (d *procDiff) Saw(p Proc) bool {
 		return false
 	}
 	for _, m := range []map[uint32]procIdent{d.ident, d.prev} {
-		if id, ok := m[p.PID]; ok && id.withCmd && sameImage(id.name, p.Name) {
+		id, ok := m[p.PID]
+		if !ok {
+			continue
+		}
+		switch {
+		case p.Note == noteGone:
+			if p.PPID != 0 && id.ppid == p.PPID {
+				return false
+			}
+		case p.Cmdline == "":
+			if sameImage(id.name, p.Name) {
+				return false
+			}
+		case id.withCmd && sameImage(id.name, p.Name):
 			return false
 		}
 	}
 	d.seen[procKey{p.PID, p.Name, p.Path}] = true
-	d.ident[p.PID] = procIdent{p.Name, true}
+	d.ident[p.PID] = procIdent{p.Name, p.Cmdline != "", p.PPID}
 	return true
 }
 
 // procEventOf shapes one exec'd process like the poller does.
 func procEventOf(p, parent Proc) ProcEvent {
-	ev := ProcEvent{ProcessName: baseName(p.Name), Id: p.PID, Path: p.Path, CommandLine: p.Cmdline}
+	ev := ProcEvent{ProcessName: baseName(p.Name), Id: p.PID, Path: p.Path, CommandLine: p.Cmdline, Note: p.Note}
 	if parent.PID != 0 && parent.PID == p.PPID {
 		ev.ParentProcessName, ev.ParentProcessId = baseName(parent.Name), parent.PID
 	}
@@ -119,7 +146,7 @@ func (d *procDiff) New(cur []Proc) []ProcEvent {
 	for _, p := range cur {
 		next[procKey{p.PID, p.Name, p.Path}] = true
 		byPID[p.PID] = p
-		ident[p.PID] = procIdent{p.Name, p.Cmdline != ""}
+		ident[p.PID] = procIdent{p.Name, p.Cmdline != "", p.PPID}
 	}
 	prev, primed := d.seen, d.primed
 	d.seen, d.primed = next, true

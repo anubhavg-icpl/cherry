@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -42,7 +43,17 @@ func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error
 	if err := unix.Sendto(fd, listenMsg(0), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return fmt.Errorf("proc connector listen: %w", err)
 	}
+	// GUARD: this thread races every child's exit (readExec), so it asks for
+	// a raised priority (nice -10; setpriority on a TID is per thread on
+	// Linux, setpriority(2) NOTES), locked so the goroutine keeps that
+	// thread. Best effort: without CAP_SYS_NICE it stays at 0. Not measured
+	// on its own; the fallback records below are what guarantee a report.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_ = unix.Setpriority(unix.PRIO_PROCESS, unix.Gettid(), -10)
 	buf := make([]byte, 64<<10)
+	cmdBuf := make([]byte, maxCmdline)
+	var forks forkTable
 	for ctx.Err() == nil {
 		n, _, err := unix.Recvfrom(fd, buf, 0)
 		switch {
@@ -53,13 +64,18 @@ func (c procConnector) Watch(ctx context.Context, fn func(p, parent Proc)) error
 		case err != nil:
 			return fmt.Errorf("proc connector: %w", err)
 		}
-		for _, pid := range parseExecs(buf[:n]) {
-			p, ok := readProc(c.root, pid)
-			if !ok || intermediateExec[p.Name] {
-				continue // gone already, a kernel thread, or a trampoline
+		// Each record is handled here, on the receiving goroutine, before
+		// the next recv: batching happens only after Saw (agent.go).
+		for _, e := range parseProcEvents(buf[:n]) {
+			if !e.exec {
+				forks.put(e.pid, e.parent)
+				continue
 			}
-			parent, _ := readProc(c.root, p.PPID)
-			fn(p, parent)
+			p, ok := readExec(c.root, e.pid, &forks, cmdBuf)
+			if !ok || (intermediateExec[p.Name] && p.Note != noteGone) {
+				continue // a kernel thread, or a trampoline
+			}
+			fn(p, Proc{PID: p.PPID, Name: readName(c.root, p.PPID)})
 		}
 	}
 	return nil

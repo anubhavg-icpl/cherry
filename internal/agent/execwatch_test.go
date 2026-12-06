@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -150,5 +151,156 @@ func TestExecEventMatchesThePollByPIDAndImage(t *testing.T) {
 	}
 	if !d.Saw(Proc{PID: 9, Name: "other.exe", Cmdline: "o"}) {
 		t.Fatal("a reused PID with another image is a new process")
+	}
+}
+
+// cnForkMsg builds one PROC_EVENT_FORK message (cn_proc.h fork_proc_event).
+func cnForkMsg(ppid, ptgid, cpid, ctgid uint32) []byte {
+	le := binary.LittleEndian
+	b := make([]byte, nlmsgHdrLen+cnMsgLen+procEventHdrLen+16)
+	le.PutUint32(b[0:], uint32(len(b)))
+	m := b[nlmsgHdrLen:]
+	le.PutUint32(m[0:], cnIdxProc)
+	le.PutUint32(m[4:], cnValProc)
+	ev := m[cnMsgLen:]
+	le.PutUint32(ev[0:], procEventFork)
+	for i, v := range []uint32{ppid, ptgid, cpid, ctgid} {
+		le.PutUint32(ev[procEventHdrLen+4*i:], v)
+	}
+	return b
+}
+
+// The exec event has no parent, so a child gone from /proc needs the fork
+// record's: new processes keep their parent's tgid (even when a thread of
+// it forked); new threads are not processes.
+func TestParseProcEventsKeepsForksOfProcessesWithTheParentProcess(t *testing.T) {
+	var d []byte
+	d = append(d, cnForkMsg(101, 100, 200, 200)...) // thread 101 of process 100 forks
+	d = append(d, cnForkMsg(100, 100, 102, 100)...) // a new thread of 100
+	d = append(d, cnProcMsg(cnIdxProc, procEventExec, 200, 200)...)
+	want := []cnEvent{{pid: 200, parent: 100}, {exec: true, pid: 200}}
+	if got := parseProcEvents(d); !slices.Equal(got, want) {
+		t.Fatalf("events = %+v", got)
+	}
+}
+
+// A fork loop must not grow the table without bound: the oldest entries go.
+func TestForkTableStaysBoundedUnderAForkLoop(t *testing.T) {
+	var f forkTable
+	for i := range uint32(forkTableMax + 10) {
+		f.put(1000+i, 1)
+	}
+	if len(f.parent) != forkTableMax {
+		t.Fatalf("table holds %d", len(f.parent))
+	}
+	if _, ok := f.get(1000); ok {
+		t.Fatal("oldest entry not evicted")
+	}
+	if p, ok := f.get(1000 + forkTableMax + 9); !ok || p != 1 {
+		t.Fatal("newest entry lost")
+	}
+}
+
+// procTree writes a fake /proc: per PID, the files given (exe is a symlink).
+func procTree(t *testing.T, procs map[string]map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for pid, files := range procs {
+		dir := filepath.Join(root, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range files {
+			var err error
+			if name == "exe" {
+				err = os.Symlink(body, filepath.Join(dir, name))
+			} else {
+				err = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return root
+}
+
+// The kernel e2e lost 1-5 of 20 `sh -c :` children: gone from /proc before
+// the watcher read them, they were dropped. They must still be reported,
+// with the fork event's parent, the parent's name and a Note.
+func TestExecGoneFromProcIsReportedWithItsForkParentNotDropped(t *testing.T) {
+	root := procTree(t, map[string]map[string]string{
+		"100": {"exe": "/usr/bin/bash", "stat": "100 (bash) S 1 0", "comm": "bash\n"},
+	})
+	var f forkTable
+	f.put(200, 100)
+	p, ok := readExec(root, 200, &f, make([]byte, maxCmdline))
+	if !ok || p.PID != 200 || p.PPID != 100 || p.Name != "bash" || p.Note != noteGone {
+		t.Fatalf("readExec = %+v, %v", p, ok)
+	}
+	ev := procEventOf(p, Proc{PID: 100, Name: readName(root, 100)})
+	if ev.Note == "" || ev.ParentProcessId != 100 || ev.ParentProcessName != "bash" {
+		t.Fatalf("event = %+v", ev)
+	}
+	// No fork record either (evicted, or forked before the watch): still reported.
+	if p, ok := readExec(root, 300, &f, nil); !ok || p.PID != 300 || p.Note != noteGone {
+		t.Fatalf("readExec without fork record = %+v, %v", p, ok)
+	}
+	// A kernel thread's child (kthreadd's fork) is still left out.
+	f.put(400, kthreadd)
+	if _, ok := readExec(root, 400, &f, nil); ok {
+		t.Fatal("kernel thread reported")
+	}
+}
+
+// An exited but unreaped child keeps only stat: reported with comm and
+// ppid from it, and a Note saying why there is no command line.
+func TestExecReadAfterExitKeepsStatCommAndSaysWhy(t *testing.T) {
+	root := procTree(t, map[string]map[string]string{
+		"300": {"stat": "300 (cherry flash) Z 100 0", "cmdline": ""},
+		"301": {"stat": "301 (sh) S 100 0", "exe": "/usr/bin/dash", "cmdline": "sh\x00-c\x00:\x00cherry-flash-1\x00"},
+	})
+	p, ok := readExec(root, 300, nil, make([]byte, maxCmdline))
+	if !ok || p.Name != "cherry flash" || p.PPID != 100 || p.Cmdline != "" || p.Note != noteNoCmdline {
+		t.Fatalf("readExec = %+v, %v", p, ok)
+	}
+	// Alive: complete, no Note.
+	if p, _ := readExec(root, 301, nil, make([]byte, maxCmdline)); p.Name != "dash" || p.Cmdline != "sh -c : cherry-flash-1" || p.Note != "" {
+		t.Fatalf("readExec = %+v", p)
+	}
+}
+
+// Partial records against the poller and each other: a gone record's name
+// is its parent's, so it is matched by PID + parent, not image; a record
+// without a command line adds nothing to one the poll already had.
+func TestPartialExecRecordsAreReportedOnceAgainstPollAndEachOther(t *testing.T) {
+	var d procDiff
+	d.New(nil)
+	if !d.Saw(Proc{PID: 7, PPID: 1, Name: "systemd", Note: noteGone}) {
+		t.Fatal("gone record dropped")
+	}
+	// systemd-executor's second exec of the same gone PID: same parent.
+	if d.Saw(Proc{PID: 7, PPID: 1, Name: "systemd", Note: noteGone}) {
+		t.Fatal("second exec of a gone PID reported twice")
+	}
+	// The same PID under another parent is another process (reuse).
+	if !d.Saw(Proc{PID: 7, PPID: 50, Name: "bash", Note: noteGone}) {
+		t.Fatal("reused PID under another parent dropped")
+	}
+	// The poll caught a process alive (full exe name); the watcher, late,
+	// read only the zombie's comm, cut to 15 bytes by the kernel.
+	d.New([]Proc{{PID: 8, PPID: 1, Name: "averylongbinaryname", Path: "/tmp/averylongbinaryname", Cmdline: "x"}})
+	if d.Saw(Proc{PID: 8, PPID: 1, Name: "averylongbinary", Note: noteNoCmdline}) {
+		t.Fatal("zombie read reported again after the poll")
+	}
+	// The poll caught it exiting (no command line), the watcher too.
+	d.New([]Proc{{PID: 9, PPID: 1, Name: "sh"}})
+	if d.Saw(Proc{PID: 9, PPID: 1, Name: "sh", Note: noteNoCmdline}) {
+		t.Fatal("two incomplete records of one process both reported")
+	}
+	// The poll caught it alive; the watcher found it gone.
+	d.New([]Proc{{PID: 10, PPID: 3, Name: "curl", Cmdline: "curl x"}})
+	if d.Saw(Proc{PID: 10, PPID: 3, Name: "sh", Note: noteGone}) {
+		t.Fatal("gone record reported after the poll had the process")
 	}
 }

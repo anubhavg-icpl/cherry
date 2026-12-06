@@ -216,6 +216,11 @@ All notable changes to Cherry. The format follows
 - MITRE ATT&CK tags on cards from explainable rules (persistence, execution,
   defence evasion, recovery inhibition, discovery, C2 signs) and a session
   verdict with one reason per technique (#20).
+- Dead-drop resolvers (T1102.001): a POST to a Steam profile or Telegram
+  channel page, as Vidar does to fetch its C2 (234 POSTs each to
+  steamcommunity.com/profiles/<id>/gate and telegram.me/<name>/gate on the
+  AWS lab once simulated mouse activity woke it), makes a run malicious; a
+  plain visit to such a page is T1102, suspicious only.
 - Behaviour rules from real lab runs (Windows Server 2025, offline), which
   scored AsyncRAT, njRAT and RemcosRAT "none": Defender exclusions or
   switch-offs via Add-/Set-MpPreference (T1685, RemcosRAT now malicious);

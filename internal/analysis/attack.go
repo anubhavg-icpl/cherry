@@ -82,6 +82,13 @@ var (
 	tDisableAV = technique{"T1685", "Disable or Modify Tools", 4}
 	tHollow    = technique{"T1055.012", "Process Hollowing", 3}
 	tWebC2     = technique{"T1071.001", "Web Protocols", 2}
+	// A POST to a profile/channel page is a stealer fetching its C2 from a
+	// dead drop (Vidar, lab run 96899e2c...: 234 POSTs each to
+	// steamcommunity.com/profiles/<id>/gate and telegram.me/<name>/gate).
+	// People GET those pages, so a GET is tagged with the parent technique
+	// at a suspicious-only weight (weights are per ATT&CK ID: verdictOf).
+	tDeadDrop    = technique{"T1102.001", "Dead Drop Resolver", 5}
+	tDeadDropGet = technique{"T1102", "Web Service", 3}
 )
 
 const (
@@ -130,6 +137,10 @@ func windowsOwnDLL(cmd string) bool {
 	}
 	return strings.HasPrefix(dll, `c:\windows\`) && !strings.Contains(dll, `\temp\`)
 }
+
+// deadDropURL: public profile and channel pages stealers read their C2
+// address from (Steam profiles, Telegram channels: Vidar in the lab).
+var deadDropURL = regexp.MustCompile(`^https?://(www\.)?(steamcommunity\.com/(profiles|id)/[^/?#]+|(telegram\.me|t\.me)/[a-z0-9_]{4,})`)
 
 var cmdRules = []cmdRule{
 	{regexp.MustCompile(`\bpowershell(\.exe)?\b|\bpwsh\b`), tPowerShell},
@@ -299,6 +310,14 @@ func tagsFor(kind string, o obj) []Tag {
 		if u := strings.ToLower(o.get("Url")); toolExt.MatchString(u) {
 			out = append(out, tIngress.tag("download: "+trunc(o.get("Url"), 80)))
 		}
+		if deadDropURL.MatchString(strings.ToLower(o.get("Url"))) {
+			why := "dead-drop page: " + trunc(o.get("Method")+" "+o.get("Url"), 80)
+			if strings.EqualFold(o.get("Method"), "POST") {
+				out = append(out, tDeadDrop.tag(why))
+			} else {
+				out = append(out, tDeadDropGet.tag(why))
+			}
+		}
 		// Browsers, PowerShell, NCSI and Windows Update all send a
 		// User-Agent; njRAT (21e1cfa0...) was the only lab run whose requests
 		// had none. A request recorded without headers proves nothing.
@@ -390,7 +409,7 @@ var weights = func() map[string]int {
 	for _, t := range []technique{tRunKey, tWinlogon, tWinService, tAppInit, tCron, tSchTask, tSystemd, tRCScripts,
 		tShellCfg, tXDG, tPreload, tSSHKeys, tSudo, tUdev, tPkgHook, tPowerShell, tCmd, tUnixShell, tVBS, tObfusc,
 		tDecode, tMshta, tRegsvr32, tRundll32, tInhibit, tClearLogs, tClearHist, tFirewall, tNewUser, tSysInfo,
-		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2} {
+		tOwner, tIngress, tNonStdPort, tDNSC2, tDisableAV, tHollow, tWebC2, tDeadDrop, tDeadDropGet} {
 		m[t.id] = t.weight
 	}
 	return m

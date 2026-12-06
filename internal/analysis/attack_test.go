@@ -108,6 +108,10 @@ func TestAttackRulesTagTheBehaviourAndNotLookAlikes(t *testing.T) {
 		{"script with query", "httpdump", `{"Url":"http://x/a.ps1?v=2"}`, "T1105"},
 		{"web page", "httpdump", `{"Url":"https://example.com/index.html"}`, ""},
 		{"exe in a path segment only", "httpdump", `{"Url":"https://x/setup.exe/readme"}`, ""},
+		{"vidar steam dead drop", "httpdump", `{"Url":"https://steamcommunity.com/profiles/76561198595137506/gate","Method":"POST","Headers":{"User-Agent":"Mozilla/5.0"}}`, "T1102.001"},
+		{"vidar telegram dead drop", "httpdump", `{"Url":"https://telegram.me/n13zdne/gate","Method":"POST","Headers":{"User-Agent":"Mozilla/5.0"}}`, "T1102.001"},
+		{"steam store page", "httpdump", `{"Url":"https://store.steampowered.com/app/570","Method":"GET","Headers":{"User-Agent":"Mozilla/5.0"}}`, ""},
+		{"telegram home", "httpdump", `{"Url":"https://telegram.org/","Method":"GET","Headers":{"User-Agent":"Mozilla/5.0"}}`, ""},
 		{"request without user-agent", "httpdump", `{"Url":"http://c2.example.test/","Method":"GET","Headers":{"Connection":"Keep-Alive","Host":"c2.example.test"}}`, "T1071.001"},
 		{"browser request", "httpdump", `{"Url":"http://www.msftconnecttest.com/redirect","Method":"GET","Headers":{"Host":"www.msftconnecttest.com","user-agent":"Mozilla/5.0"}}`, ""},
 		{"empty headers", "httpdump", `{"Url":"http://x/","Headers":{}}`, ""},
@@ -176,5 +180,19 @@ func TestBuildTagsCardsAndVerdictFollowsReplay(t *testing.T) {
 	b, _ := json.Marshal(enricher(t).Build([]session.Event{ev(1, "net", `{"RemoteAddress":"8.8.8.8","RemotePort":443}`)}, 0))
 	if !strings.Contains(string(b), `"tags":[]`) || !strings.Contains(string(b), `"reasons":[]`) {
 		t.Fatalf("tags/reasons must be [] not null for the UI: %s", b)
+	}
+}
+
+// Vidar's dead-drop POSTs alone make a run malicious; a person merely
+// opening a Steam profile stays suspicious.
+func TestDeadDropPostIsMaliciousButAProfileVisitIsNot(t *testing.T) {
+	card := func(method, url string) Card {
+		o, _ := parseObj(json.RawMessage(`{"Url":"` + url + `","Method":"` + method + `","Headers":{"User-Agent":"Mozilla/5.0"}}`))
+		return Card{Tags: tagsFor("httpdump", o)}
+	}
+	post := verdictOf([]Card{card("POST", "https://steamcommunity.com/profiles/76561198595137506/gate")})
+	get := verdictOf([]Card{card("GET", "https://steamcommunity.com/id/gaben")})
+	if post.Level != "malicious" || get.Level != "suspicious" {
+		t.Fatalf("POST %s %d, GET %s %d: want malicious, suspicious", post.Level, post.Score, get.Level, get.Score)
 	}
 }

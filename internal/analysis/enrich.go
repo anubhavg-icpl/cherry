@@ -257,7 +257,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			continue
 		}
 		switch ev.Type {
-		case "drop":
+		case "drop", "samplefile": // both name content the host stored (samplefile.go)
 			for _, o := range objects(ev.Data) {
 				stored[o.get("SHA256")] = true
 			}
@@ -285,6 +285,23 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" { // host-written, handled above
 			continue
 		}
+		// withContent joins what the host holds for this content: the
+		// download, YARA matches, capa capabilities.
+		withContent := func(c Card, h string) Card {
+			if h == "" {
+				return c
+			}
+			if stored[h] {
+				c.Download = h
+			}
+			if ms := yara[h]; len(ms) > 0 {
+				c = withYara(c, ms)
+			}
+			if cs := capa[h]; len(cs) > 0 {
+				c = withCapa(c, cs)
+			}
+			return c
+		}
 		for _, o := range objects(ev.Data) {
 			tagged := func(c Card) Card {
 				c.Tags = tagsFor(ev.Type, o)
@@ -307,17 +324,11 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 					v.DNS = append(v.DNS, tagged(dnsCard(o, at)))
 				}
 			case "file":
-				c := tagged(fileCard(o, at))
-				if h := o.get("SHA256"); h != "" && stored[h] {
-					c.Download = h
-				}
-				if ms := yara[o.get("SHA256")]; len(ms) > 0 {
-					c = withYara(c, ms)
-				}
-				if cs := capa[o.get("SHA256")]; len(cs) > 0 {
-					c = withCapa(c, cs)
-				}
-				v.File = append(v.File, c)
+				v.File = append(v.File, withContent(tagged(fileCard(o, at)), o.get("SHA256")))
+			case "samplefile":
+				v.File = append(v.File, withContent(sampleFileCard(o, at), validSHA256(o.get("SHA256"))))
+			case "memdump":
+				v.File = append(v.File, withContent(memdumpCard(o, at), validSHA256(o.get("SHA256"))))
 			case "httpdump":
 				if !e.httpExcluded(o.get("Url")) {
 					v.HTTP = append(v.HTTP, tagged(httpCard(o, at)))

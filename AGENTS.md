@@ -46,10 +46,10 @@ everything live and as replay in a loopback web UI. No cgo, no scripts.
 | `cmd/cherry/remote.go` | Remote guests (`CHERRY_REMOTE_*`): no VM layer, no revert, so one fresh guest per run is the infrastructure's job; firewall `-bridge` = guest-facing NIC |
 | `internal/export` | STIX 2.1 bundle and MISP event from the analysis View (`?format=stix|misp`), hand-written JSON (no STIX lib); ids are UUIDv5 under `cherryNS`: never change it |
 | `internal/ids` | Suricata (`suricata -r`, separate process, GPL-2.0) over a finished run's PCAP with `rules/suricata`; one host-written `ids` event per run via `Store.AppendTo`, placed by each alert's packet time (`analysis/ids.go`) |
-| `internal/yarascan` | YARA-X `yr` as a subprocess: compile `rules/yara` once, scan each new drop; matches become host-written `yara` events joined onto file cards (`analysis/yara.go`) |
+| `internal/yarascan` | YARA-X `yr` as a subprocess: compile `rules/yara` once, scan each new drop AND each file of the submitted sample (`web/samplefiles.go`, host-written `samplefile` events); matches become host-written `yara` events joined by SHA-256 onto file, samplefile and guest `memdump` cards (`analysis/yara.go`, `analysis/samplefile.go`); a family rule (CAPE `cape_type`) alone is malicious |
 | `internal/pcap` | per-run packet capture on the VM's vnetN (never the bridge: br_netfilter rewrites there, see `vm.Manager.Iface`) via `dumpcap` (separate process, GPL-2.0: never link it); leaves out agent <-> host traffic |
 | `internal/runurl` | the one URL check for URL runs (host and agent; it becomes a guest command-line arg) |
-| `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted) |
+| `internal/sample` | hashes of the uploaded zip and its entries (bounded; nothing extracted); `Each` streams the entries, under the same bounds, to `web/samplefiles.go`, which stores them via `guestapi.StoreDrop` (the one writer of drops dirs) |
 | `internal/analysis` | events → UI cards; GeoIP, exclusion lists; ATT&CK tags + verdict (`attack.go`). Pure, no network |
 | `internal/ai` | Ollama via the OpenAI-compatible API |
 | `internal/web` | `127.0.0.1:5006` UI: JSON API + one embedded `static/index.html` |

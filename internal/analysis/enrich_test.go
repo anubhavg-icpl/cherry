@@ -363,6 +363,73 @@ func TestYaraMatchesMarkTheFileAndRaiseTheVerdict(t *testing.T) {
 	}
 }
 
+// Real lab run: AsyncRAT scored "none 0" although the analyst's CAPE rule
+// matched the submitted .exe, because only guest drops were scanned and
+// only "file" cards carried YARA. The host's "samplefile" event gives the
+// sample its own card (downloadable, with the match), and one family rule
+// alone makes the run malicious.
+func TestSampleItselfMatchingAFamilyRuleIsMalicious(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	evs := []session.Event{
+		ev(1000, "sample", `{"name":"asyncrat.zip","sha256":"`+strings.Repeat("01", 32)+`","files":[]}`),
+		ev(1100, "samplefile", `{"Path":"asyncrat.exe","SHA256":"`+h+`","Size":65536}`),
+		ev(1200, "yara", `{"SHA256":"`+h+`","Matches":[{"rule":"AsyncRAT_kingrat","description":"AsyncRAT Payload","family":"AsyncRAT"}]}`),
+	}
+	v := enricher(t).Build(evs, 0)
+	if len(v.File) != 1 {
+		t.Fatalf("file cards: %+v", v.File)
+	}
+	c := v.File[0]
+	if c.Title != TitleSampleFile || c.Download != h || len(c.Yara) != 1 || c.Fields[0].Value != "asyncrat.exe" || c.Fields[2].Value != h {
+		t.Fatalf("sample card: %+v", c)
+	}
+	if v.Verdict.Level != "malicious" || !strings.Contains(strings.Join(v.Verdict.Reasons, "\n"), "YARA AsyncRAT_kingrat (AsyncRAT family)") {
+		t.Fatalf("verdict: %+v", v.Verdict)
+	}
+	// The same rule without a family (an older event, a generic rule) stays
+	// one generic match: suspicious, not malicious.
+	evs[2] = ev(1200, "yara", `{"SHA256":"`+h+`","Matches":[{"rule":"AsyncRAT_kingrat"}]}`)
+	if lv := enricher(t).Build(evs, 0).Verdict.Level; lv != "suspicious" {
+		t.Fatalf("generic rule: %s", lv)
+	}
+}
+
+// A process memory dump (agent upload as a drop, then a guest "memdump"
+// event) gets a card that YARA joins by the HOST's hash: a family match in
+// the unpacked image is malicious. The event is guest-written, so a hash
+// that is not 64 hex picks up nothing, bad numbers show "?", an unknown
+// reason is "unknown" and long strings are cut.
+func TestMemoryDumpMatchingAFamilyRuleIsMalicious(t *testing.T) {
+	h := strings.Repeat("ef", 32)
+	evs := []session.Event{
+		ev(1000, "drop", `{"SHA256":"`+h+`","Size":123456,"Path":"memory:5472:asyncrat.exe"}`),
+		ev(1001, "memdump", `{"Process":"asyncrat.exe","PID":5472,"Path":"C:\\Users\\u\\Desktop\\temp\\asyncrat.exe","SHA256":"`+h+`","Size":123456,"Regions":17,"Reason":"exit"}`),
+		ev(1100, "yara", `{"SHA256":"`+h+`","Matches":[{"rule":"AsyncRAT_kingrat","family":"AsyncRAT"}]}`),
+		ev(1200, "memdump", `{"Process":"`+strings.Repeat("x", 5000)+`","PID":"1; rm","SHA256":"`+strings.ToUpper(h)+`","Size":-1,"Regions":{},"Reason":"<script>"}`),
+	}
+	v := enricher(t).Build(evs, 0)
+	if len(v.File) != 2 {
+		t.Fatalf("file cards: %+v", v.File)
+	}
+	forged, real := v.File[0], v.File[1] // newest first
+	if real.Title != TitleMemdump || real.Download != h || len(real.Yara) != 1 ||
+		real.Fields[0].Value != "asyncrat.exe (5472)" || real.Fields[1].Value != "123456 bytes, 17 regions" {
+		t.Fatalf("dump card: %+v", real)
+	}
+	if v.Verdict.Level != "malicious" {
+		t.Fatalf("verdict: %+v", v.Verdict)
+	}
+	if forged.Download != "" || len(forged.Yara) != 0 || forged.Fields[2].Value != "none" ||
+		forged.Fields[0].Value != strings.Repeat("x", cardValueMax)+" (?)" || forged.Fields[1].Value != "? bytes, ? regions" {
+		t.Fatalf("hostile dump card: %+v", forged.Fields)
+	}
+	for _, d := range forged.Detail {
+		if len(d.Value) > guestStrMax+40 || d.Key == "Reason" && d.Value != "unknown (unknown)" {
+			t.Fatalf("hostile detail %s = %q", d.Key, trunc(d.Value, 80))
+		}
+	}
+}
+
 // #30: Suricata alerts, recorded after the run, are placed at their packet
 // time (lane order, replay, duration) and weigh by severity: a severity-1
 // rule alone is malicious, a policy (severity 3) one is not even suspicious.

@@ -89,6 +89,11 @@ func Collect(v analysis.View) IOCs {
 		if c.Download == "" || !sha256Hex.MatchString(c.Download) {
 			continue
 		}
+		// Not drops: the sample's files come from v.Sample above, and a
+		// memory dump's hash is on no disk an IOC consumer will look at.
+		if c.Title == analysis.TitleSampleFile || c.Title == analysis.TitleMemdump {
+			continue
+		}
 		if _, ok := files[c.Download]; !ok {
 			files[c.Download] = File{Name: baseName(detail(c, "Path")), SHA256: c.Download, Dropped: true}
 		}

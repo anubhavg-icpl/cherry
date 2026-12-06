@@ -7,6 +7,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
@@ -14,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -722,5 +725,67 @@ func TestAutorunPicksTheEntryAndNeverOutlivesItsRun(t *testing.T) {
 	}
 	if _, err := os.Stat(e.cfg.CurrentAutorun()); !os.IsNotExist(err) {
 		t.Fatalf("a URL run has an autorun file: %v", err)
+	}
+}
+
+// Real lab run: the submitted AsyncRAT was never YARA-scanned (only guest
+// drops were), so the run scored "none 0". A run with a sample stores each
+// of its files in the session's drops (downloadable like a drop), records a
+// "samplefile" event and hands the stored file to the scan hook, without
+// holding up the run; a non-zip upload is one file under its upload name.
+func TestRunStoresAndScansTheSubmittedSampleItself(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	type scan struct{ id, path, sum string }
+	scans := make(chan scan, 8)
+	e.srv.d.ScanFile = func(id, path, sum string) { scans <- scan{id, path, sum} }
+	payload := []byte("MZ...AsyncRAT...")
+	var z bytes.Buffer
+	zw := zip.NewWriter(&z)
+	zw.Create("docs/")
+	w, _ := zw.Create("docs/asyncrat.exe")
+	w.Write(payload)
+	zw.Close()
+	run := func(content []byte) string {
+		rec := e.do(upload(t, "win10", "s.zip", content))
+		if rec.Code != 200 {
+			t.Fatalf("run: %d %s", rec.Code, rec.Body)
+		}
+		var r struct{ Session string }
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return r.Session
+	}
+	for _, c := range []struct {
+		content []byte
+		path    string
+		stored  []byte
+	}{{z.Bytes(), "docs/asyncrat.exe", payload}, {[]byte("not a zip"), "s.zip", []byte("not a zip")}} {
+		id := run(c.content)
+		var got scan
+		select {
+		case got = <-scans:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: never scanned", c.path)
+		}
+		h := sha256.Sum256(c.stored)
+		sum := hex.EncodeToString(h[:])
+		if b, _ := os.ReadFile(got.path); got.id != id || got.sum != sum || !bytes.Equal(b, c.stored) ||
+			got.path != filepath.Join(e.cfg.DropsDir(id), sum) {
+			t.Fatalf("%s: scanned %+v (content %q)", c.path, got, b)
+		}
+		evs, _ := e.st.Load(id)
+		var sf []string
+		for _, ev := range evs {
+			if ev.Type == "samplefile" {
+				sf = append(sf, string(ev.Data))
+			}
+		}
+		want := `{"Path":"` + c.path + `","SHA256":"` + sum + `","Size":` + strconv.Itoa(len(c.stored)) + `}`
+		if len(sf) != 1 || sf[0] != want {
+			t.Fatalf("samplefile events %v, want %s", sf, want)
+		}
+		if rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/drops/"+sum, nil)); rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), c.stored) {
+			t.Fatalf("download: %d", rec.Code)
+		}
+		e.post("/api/stop", `{"os":"win10"}`)
 	}
 }

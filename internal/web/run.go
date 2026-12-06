@@ -19,6 +19,8 @@
 //     os and sample) arms a timer that stops the run through stopRun, the
 //     same path as the Stop button. The timer is bound to its session id so a
 //     stale timer can never stop a later run.
+//   - The sample's own files are stored and scanned after the run starts,
+//     in the background (samplefiles.go); a URL run has none.
 package web
 
 import (
@@ -101,6 +103,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if infoErr != nil {
 		s.d.Logf("web: sample hashes: %v", infoErr)
+	} else if runURL == "" {
+		s.startSampleStash(id, upName) // the sample itself is scanned too, in the background
 	}
 
 	// The viewer may block until its window closes, so it must not hold the

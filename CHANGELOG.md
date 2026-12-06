@@ -6,6 +6,19 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- YARA scans the submitted sample itself: when a run starts, the files of
+  the zip (bounded by the sample limits and half the session's drop quota)
+  are stored in the session's drops in the background and scanned like
+  drops; each shows as a "Submitted file" card with its matches and a
+  download. On a real lab run AsyncRAT and njRAT scored "none 0" although
+  the analyst's rules matched the submitted .exe: only guest drops were
+  ever scanned.
+- "Process memory dump" cards for the agent's "memdump" events: the dump,
+  uploaded as a drop, is YARA-scanned by the host and its matches join the
+  card by the host's hash (guest fields are truncated and validated).
+- A YARA rule that names a malware family (CAPE's meta `cape_type`, e.g.
+  AsyncRAT_kingrat) makes a run malicious on its own; generic rules still
+  need two. Matches carry the family in a new optional `family` field.
 - Go implementation: one host binary (`cherry`) and one guest agent
   (`cherry-agent`, a Windows or systemd service), no Python, PowerShell or shell scripts.
 - Host-side transparent MITM proxy with its own root CA for guest HTTP(S).

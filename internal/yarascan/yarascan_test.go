@@ -54,6 +54,22 @@ func TestCompileAndScanWithRealYR(t *testing.T) {
 	}
 }
 
+// A CAPE family rule (meta cape_type = "AsyncRAT Payload") must say which
+// family it names, or the verdict weighs it like a generic packer rule and
+// a real AsyncRAT scores below malicious. Rules without it stay generic.
+func TestCapeTypeMetaNamesTheFamily(t *testing.T) {
+	out := []byte(`{"path":"a.exe","rules":[` +
+		`{"identifier":"AsyncRAT_kingrat","meta":[["author","kevoreilly"],["description","AsyncRAT Payload"],["cape_type","AsyncRAT Payload"]],"tags":[]},` +
+		`{"identifier":"UPX_Packed","meta":[["description","UPX"]],"tags":["packer"]}]}` + "\n")
+	ms, err := parse(out)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("%+v %v", ms, err)
+	}
+	if ms[0].Family != "AsyncRAT" || ms[1].Family != "" {
+		t.Fatalf("families: %q %q", ms[0].Family, ms[1].Family)
+	}
+}
+
 func TestEmptyRulesFolderCompilesNothing(t *testing.T) {
 	n, err := Compile(context.Background(), "/nonexistent/yr", t.TempDir(), filepath.Join(t.TempDir(), "x.yarc"))
 	if n != 0 || err != nil {

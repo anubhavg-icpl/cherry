@@ -1,13 +1,22 @@
-// yara.go: YARA matches on dropped files (#31).
+// yara.go: YARA matches on stored content (#31).
 //
-// internal/yarascan scans each file the guest uploads; cmd/cherry records the
-// result as a host-written "yara" event, {"SHA256": .., "Matches": [..]},
-// keyed by content so every file card with that hash shows it. Rule names
-// and descriptions come from the analyst's own rules, not from the guest.
+// internal/yarascan scans every file the host stores for a session: the
+// guest's uploads (drops, including process memory dumps the agent sends
+// as "memory:<pid>:<image>") and the submitted sample's own files
+// (internal/web samplefiles.go). cmd/cherry records each result as a
+// host-written "yara" event, {"SHA256": .., "Matches": [..]}, keyed by
+// content, so every File-lane card with that hash shows it: "file" cards,
+// "samplefile" cards and "memdump" cards (samplefile.go). Rule names and
+// descriptions come from the analyst's own rules, not from the guest.
 //
-// Verdict: each distinct matching rule adds yaraWeight. One match makes a
-// run suspicious and two make it malicious: a single community rule can be
-// generic (a packer, an installer framework), two rarely are.
+// Verdict: each distinct matching rule adds yaraWeight, so a generic rule
+// alone makes a run suspicious and two make it malicious: a single
+// community rule can be generic (a packer, an installer framework), two
+// rarely are. A FAMILY rule (Family set: CAPE's meta cape_type, e.g.
+// AsyncRAT_kingrat) names one malware family and weighs yaraFamilyWeight,
+// malicious on its own: a real AsyncRAT whose sample matched its family
+// rule scored "none 0" before the sample itself was scanned, and would
+// have been only "suspicious" at yaraWeight.
 package analysis
 
 import (
@@ -15,7 +24,10 @@ import (
 	"strings"
 )
 
-const yaraWeight = 3
+const (
+	yaraWeight       = 3
+	yaraFamilyWeight = scoreMalicious
+)
 
 // YaraMatch is one rule that matched (wire contract with internal/yarascan.Match).
 type YaraMatch struct {
@@ -23,6 +35,7 @@ type YaraMatch struct {
 	Tags        []string `json:"tags,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Author      string   `json:"author,omitempty"`
+	Family      string   `json:"family,omitempty"` // malware family the rule names; "" = generic (and every older event)
 }
 
 // YaraEvent is the recorded "yara" event.
@@ -38,6 +51,9 @@ func withYara(c Card, ms []YaraMatch) Card {
 	for _, m := range ms {
 		names = append(names, m.Rule)
 		v := m.Description
+		if m.Family != "" {
+			v = strings.TrimSpace(v + " (family " + m.Family + ")")
+		}
 		if len(m.Tags) > 0 {
 			v = strings.TrimSpace(v + " [" + strings.Join(m.Tags, ", ") + "]")
 		}
@@ -54,11 +70,11 @@ func withYara(c Card, ms []YaraMatch) Card {
 
 // withYaraVerdict adds the distinct matching rules to the verdict.
 func withYaraVerdict(v Verdict, files []Card) Verdict {
-	seen := map[string]string{}
+	seen := map[string]YaraMatch{}
 	for _, c := range files {
 		for _, m := range c.Yara {
-			if _, ok := seen[m.Rule]; !ok {
-				seen[m.Rule] = m.Description
+			if old, ok := seen[m.Rule]; !ok || old.Family == "" && m.Family != "" {
+				seen[m.Rule] = m
 			}
 		}
 	}
@@ -68,10 +84,16 @@ func withYaraVerdict(v Verdict, files []Card) Verdict {
 	}
 	sort.Strings(rules)
 	for _, r := range rules {
-		v.Score += yaraWeight
+		m := seen[r]
 		why := "YARA " + r
-		if d := seen[r]; d != "" {
-			why += ": " + d
+		if m.Family != "" {
+			v.Score += yaraFamilyWeight
+			why += " (" + m.Family + " family)"
+		} else {
+			v.Score += yaraWeight
+		}
+		if m.Description != "" {
+			why += ": " + m.Description
 		}
 		v.Reasons = append(v.Reasons, why)
 	}

@@ -49,6 +49,7 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/capture"
 	"github.com/anubhavg-icpl/cherry/internal/config"
 	"github.com/anubhavg-icpl/cherry/internal/guestapi"
+	"github.com/anubhavg-icpl/cherry/internal/malcfg"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 	"github.com/anubhavg-icpl/cherry/internal/vm"
 	"github.com/anubhavg-icpl/cherry/internal/web"
@@ -457,6 +458,37 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 		tab("activity"),
 	); err != nil {
 		t.Fatalf("IOCs tab: %v (iocs %q)", err, text("iocs"))
+	}
+
+	// Step 4e (#39): a malware configuration, recorded here the way
+	// malcfg.Scanner records one, is a card in the Malware configuration
+	// lane, and the IOCs tab says which of its C2 servers it names: 8.8.8.8 is
+	// also the fake guest's connection, c2.example.net only the configuration.
+	// The mutex is hostile on purpose: it must stay text.
+	tls := true
+	cfgEvent, _ := json.Marshal(malcfg.Config{SHA256: hash, Family: "Remcos", Source: "SETTINGS resource of the PE file",
+		C2:     []malcfg.Endpoint{{Host: "8.8.8.8", Port: 2404, TLS: &tls, Raw: "8.8.8.8:2404:1"}, {Host: "c2.example.net", Port: 2405, Raw: "c2.example.net:2405"}},
+		Fields: []malcfg.Field{{Key: "Botnet name", Value: "RemoteHost"}, {Key: "Mutex", Value: "<img src=x onerror=alert(5)>"}}})
+	if err := store.AppendTo(id, malcfg.EventType, cfgEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Do(bctx,
+		tab("activity"),
+		waitJS(`document.querySelectorAll("#row-config .card").length === 1 && document.getElementById("n-config").textContent === "1"`),
+		shot("2d-config"),
+		tab("iocs"),
+		waitJS(`(() => { const note = (kind, value) => { const li = [...document.querySelectorAll('#iocs .ioc[data-ioc=' + kind + '] li')].find(l => l.querySelector(".v").textContent === value);
+			return li && li.querySelector(".what") && li.querySelector(".what").textContent; };
+			return note("domains", "c2.example.net") === "C2 server in the Remcos configuration (port 2405)" &&
+				note("ips", "8.8.8.8") === "C2 server in the Remcos configuration (port 2404)"; })()`),
+		shot("2e-iocs-c2"),
+		tab("activity"),
+	); err != nil {
+		t.Fatalf("configuration lane / IOC notes: %v (lane %q, iocs %q)", err, text("row-config"), text("iocs"))
+	}
+	if card := text("row-config"); !strings.Contains(card, "Remcos") || !strings.Contains(card, "8.8.8.8:2404 (TLS)") ||
+		!strings.Contains(card, "c2.example.net:2405") || !strings.Contains(card, "<img src=x onerror=alert(5)>") {
+		t.Errorf("configuration card shows %q", card)
 	}
 
 	// Step 5: process tree tab shows the sample under explorer.

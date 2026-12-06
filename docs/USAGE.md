@@ -42,7 +42,7 @@ Under the verdict: the sample's name and SHA-256, and **Download report (HTML)**
 
 Cards that match a rule carry technique chips (hover for the name and the evidence; Details lists them under "MITRE ATT&CK").
 
-Five lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).
+Cards sit in lanes, newest first. Each card shows the time (seconds since the session started) and the key values. **Details** opens every value the guest sent; **Ask AI** asks the model for a verdict (see AI-Mode).
 
 All values come from the sample's VM. Treat them as hostile; the UI shows them as plain text only.
 
@@ -52,6 +52,7 @@ All values come from the sample's VM. Treat them as hostile; the UI shows them a
 - Files: files created, changed or deleted in the folders samples usually write to (Windows: Desktop, Downloads, Documents, AppData\Roaming, AppData\Local\Temp, ProgramData, Users\Public, Windows\Temp and Tasks; Linux: /tmp, /var/tmp, /dev/shm, the home folder, /usr/local and /opt; browser caches are skipped). The agent looks every 5 seconds, so a file that lives for less than that can be missed. Card: path, size, SHA-256. Files up to 32 MiB are copied to the host, and their card has **Download**: the file is saved as `<sha256>.bin` and is live malware, so open it only in an isolated analysis environment. At most 500 files and 512 MiB are kept per session.
 - DNS: every name the VM looks up, to any resolver, over UDP or TCP, recorded on the host. Card: name, record type and result, the answers. Details: name, type, result, the guest address, protocol and every answer (under "Answers"). Microsoft and other OS noise domains are hidden, as in Network.
 - HTTP: HTTP and decrypted HTTPS requests from the VM, captured by the host-side transparent MITM proxy (ports 80/443 only). Card: method, URL, start of the body. Details: URL, method, every request header (under "Headers"), and the body.
+- Malware configuration: the settings a known malware family keeps inside its own file, read by the host (never run) from every PE file the run stores (the sample's files and the guest's drops) and, when YARA names the family, from the memory dumps. Only Remcos is read so far, and the reader has not yet been checked against a real sample. Card: family and the C2 servers (`host:port`, with TLS when the configuration says so). Details: the family, the file it came from (SHA-256), every C2 server, and the other settings (botnet name, mutex, persistence, keylogger and so on). A card scores nothing in the verdict (the YARA family rules do that). Its C2 hosts are listed in the IOCs tab and the STIX and MISP exports, marked "C2 server in the Remcos configuration", under the same public-address rules as every other indicator. A memory dump yields a configuration only when it kept the PE headers and the resource section, so a run can name Remcos and show no card.
 
 #### Registry Notes
 Cherry counts a registry change as "suspicious" if it matches one of the following registry paths:

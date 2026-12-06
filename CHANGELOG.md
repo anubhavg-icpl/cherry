@@ -5,6 +5,29 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+### Added
+- Malware configuration extraction (#39), starting with Remcos. A new
+  "Malware configuration" lane shows the family, its C2 servers
+  (`host:port`, with TLS when the configuration says so) and the settings
+  the build carries (botnet name, mutex, license, install and persistence,
+  keylogger, and so on). The host reads every PE file the run stores (the
+  sample's files and the guest's drops) and, when YARA names the family,
+  its memory dumps, in a new package (`internal/malcfg`) where each family
+  is one extractor. The result is a host-only `malconfig` event, so a
+  guest cannot forge one. The C2 hosts join the IOCs tab, the HTML report
+  and the STIX and MISP exports, marked as C2 servers named by a
+  configuration, under the same public-address rules as every other
+  indicator. A configuration scores nothing in the verdict.
+- NOT VERIFIED AGAINST A REAL REMCOS SAMPLE: the Remcos reader follows
+  published descriptions of the format (Elastic Security Labs,
+  shadowshell.io, Fortinet and others, each cited in
+  `internal/malcfg/remcos.go`) and was tested only on synthetic PE files,
+  one of them carrying the decrypted 4.2.0 configuration shadowshell.io
+  published (encrypted again by the test). No GPL decoder code was read or
+  copied. A run on a real sample in the isolated lab is still needed.
+  From a memory dump it finds a configuration only if the dump kept the PE
+  headers and the resource section.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

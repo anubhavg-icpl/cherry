@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/anubhavg-icpl/cherry/internal/malcfg"
 	"github.com/anubhavg-icpl/cherry/internal/session"
 	"github.com/anubhavg-icpl/cherry/internal/staticinfo"
 	geoip2 "github.com/oschwald/geoip2-golang/v2"
@@ -207,7 +208,7 @@ func summary(o obj) string {
 // Build renders the view at `until` (unix ms; 0 = whole session). Events are
 // expected in time order (session.Store guarantees it).
 func (e *Enricher) Build(events []session.Event, until int64) View {
-	v := View{Verdict: Verdict{Level: "none", Reasons: []string{}}}
+	v := View{Config: []Card{}, Verdict: Verdict{Level: "none", Reasons: []string{}}}
 	if len(events) == 0 {
 		return v
 	}
@@ -303,6 +304,12 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" || ev.Type == "static" { // host-written, handled above
 			continue
 		}
+		if ev.Type == malcfg.EventType { // host-written (internal/malcfg), one configuration per event; scores nothing
+			if c, ok := configCard(ev.Data, at); ok {
+				v.Config = append(v.Config, c)
+			}
+			continue
+		}
 		// withContent joins what the host holds for this content: the
 		// download, YARA matches, capa capabilities, static information.
 		withContent := func(c Card, h string) Card {
@@ -358,7 +365,7 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 		}
 	}
 	v.Proc, v.Reg, v.Net, v.HTTP, v.DNS = reverse(v.Proc), reverse(v.Reg), reverse(v.Net), reverse(v.HTTP), reverse(v.DNS)
-	v.File = reverse(v.File)
+	v.File, v.Config = reverse(v.File), reverse(v.Config)
 	sort.SliceStable(alerts, func(i, j int) bool { return alerts[i].TS > alerts[j].TS }) // newest first, like every lane
 	v.IDS = make([]Card, 0, len(alerts))
 	for _, a := range alerts {

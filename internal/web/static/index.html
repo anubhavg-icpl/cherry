@@ -10,7 +10,7 @@
 
   Contract with tests: element ids (#os #duration #sample #url #b-run #b-stop #out #replay
   #timer #tleft #b-extend
-  #slider #row-net|proc|reg|file|http|dns #tree #modal #modal-body #modal-close #shot
+  #slider #row-net|proc|reg|file|http|dns|ids|config #tree #modal #modal-body #modal-close #shot
   #shotimg #verdict #verdict-level #verdict-reasons #sample-id #exports
   #exp-json #exp-html #exp-pcap #exp-stix #exp-misp #net #fw-warn #b-meta #m-name #m-tags #m-save #m-delete #m-err
   #iocs #ioc-defang #ioc-copy-all #c-iocs), .card, .card .tags .tag, #tree .node .lvl,
@@ -37,7 +37,7 @@
 :root {
   --bg:#f2f4f3; --panel:#fff; --sunk:#e8ecea; --line:#d3dad7; --ink:#17201e; --mute:#55625f;
   --cherry:#a3183a; --cherry-ink:#fff; --cherry-soft:#f7e3e8;
-  --k-proc:#a3183a; --k-reg:#8c5a0b; --k-net:#2b5f63; --k-http:#3f4fb8; --k-dns:#6a3f8f; --k-file:#5c6b1f; --k-ids:#9b2c1f;
+  --k-proc:#a3183a; --k-reg:#8c5a0b; --k-net:#2b5f63; --k-http:#3f4fb8; --k-dns:#6a3f8f; --k-file:#5c6b1f; --k-ids:#9b2c1f; --k-config:#3b4a5a;
   --ok:#1f6b43; --warn-bg:#fbf3e4; --warn-line:#e3c27e; --warn-ink:#5e3d05;
   --focus:#2b5f63; --r:8px;
   --mono:ui-monospace,"SF Mono","Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace;
@@ -45,7 +45,7 @@
 @media (prefers-color-scheme: dark) { :root {
   --bg:#121817; --panel:#1a2120; --sunk:#151b1a; --line:#2c3634; --ink:#e4eae8; --mute:#9aa8a4;
   --cherry:#e2557a; --cherry-ink:#1a0a0f; --cherry-soft:#3a1a23;
-  --k-proc:#f07a96; --k-reg:#e0a84a; --k-net:#6fb7bc; --k-http:#9aa6f2; --k-dns:#c49be8; --k-file:#b5c46a; --k-ids:#f0907e;
+  --k-proc:#f07a96; --k-reg:#e0a84a; --k-net:#6fb7bc; --k-http:#9aa6f2; --k-dns:#c49be8; --k-file:#b5c46a; --k-ids:#f0907e; --k-config:#a9bccf;
   --ok:#5fcf91; --warn-bg:#2a2214; --warn-line:#6b5426; --warn-ink:#f0d9a8; --focus:#6fb7bc;
 }}
 * { box-sizing:border-box; min-width:0; }
@@ -142,6 +142,8 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
 .empty { color:var(--mute); font-size:14px; padding:8px 4px; }
 .lane[data-k=proc] { --k:var(--k-proc); } .lane[data-k=reg] { --k:var(--k-reg); }
 .lane[data-k=net] { --k:var(--k-net); } .lane[data-k=http] { --k:var(--k-http); } .lane[data-k=dns] { --k:var(--k-dns); } .lane[data-k=file] { --k:var(--k-file); } .lane[data-k=ids] { --k:var(--k-ids); }
+/* The configuration lane is a full row under the seven columns, not an eighth: its cards hold a C2 list and settings, which are wide text, and an empty lane should cost one line. */
+.lane[data-k=config] { --k:var(--k-config); grid-column:1 / -1; min-height:0; }
 .card { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
 .card .meta { display:flex; justify-content:space-between; gap:8px; font-size:13px; }
 .card .meta b { color:var(--k); font-weight:650; }
@@ -358,6 +360,7 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
       <section class="lane" data-k="http" aria-labelledby="h-http"><header><span class="sw" aria-hidden="true"></span><h2 id="h-http">HTTP</h2><span class="n" id="n-http">0</span></header><div class="cards" id="row-http"></div></section>
       <section class="lane" data-k="dns" aria-labelledby="h-dns"><header><span class="sw" aria-hidden="true"></span><h2 id="h-dns">DNS</h2><span class="n" id="n-dns">0</span></header><div class="cards" id="row-dns"></div></section>
       <section class="lane" data-k="ids" aria-labelledby="h-ids"><header><span class="sw" aria-hidden="true"></span><h2 id="h-ids">IDS alerts</h2><span class="n" id="n-ids">0</span></header><div class="cards" id="row-ids"></div></section>
+      <section class="lane" data-k="config" aria-labelledby="h-config"><header><span class="sw" aria-hidden="true"></span><h2 id="h-config">Malware configuration</h2><span class="n" id="n-config">0</span></header><div class="cards" id="row-config"></div></section>
     </div>
   </section>
 
@@ -868,6 +871,7 @@ function renderIOCs(d) {
     items.forEach((x, i) => {
       const li = el("li");
       li.appendChild(el("span", "v", lines[i]));
+      if (x.note) li.appendChild(el("span", "what", x.note));
       if (k === "files") li.appendChild(el("span", "what", (x.name || "unnamed") + (x.dropped ? " (dropped)" : x.from_sample_file ? " (in the sample)" : " (sample)")));
       const b = el("button", "btn small", "Copy");
       b.setAttribute("aria-label", "Copy " + lines[i]);
@@ -889,6 +893,7 @@ const LANES = [
   ["file", "No file changes yet."],
   ["net", "No outside connections yet."], ["http", "No HTTP requests captured yet."],
   ["dns", "No DNS lookups yet."], ["ids", "No IDS alerts. Suricata checks the capture when the run ends."],
+  ["config", "No malware configuration extracted. Only known families are read (Remcos so far)."],
 ];
 function renderView(v) {
   let total = 0;

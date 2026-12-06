@@ -239,3 +239,98 @@ func TestHTMLReportListsIOCsDefanged(t *testing.T) {
 		}
 	}
 }
+
+// === #39: malware configurations ===
+
+// withConfig adds a configuration card to the env's view: one C2 server only
+// the configuration names, one the traffic also reached, one private (never
+// listed), and a hostile value in its Details.
+func withConfig(e *env) {
+	b := e.srv.d.Builder.(viewBuilder)
+	tls := true
+	b.v.Config = []analysis.Card{{
+		Kind: "config", Title: analysis.TitleConfig, At: 5,
+		Fields: []analysis.KV{{Key: "Family", Value: "Remcos"}},
+		Detail: []analysis.KV{
+			{Key: "Family", Value: "Remcos"},
+			{Key: "Server 1", Value: "93.184.216.34:2404 (TLS)", Group: "C2 servers"},
+			{Key: "Mutex", Value: hostile, Group: "Configuration"},
+		},
+		Config: &analysis.ConfigInfo{Family: "Remcos", C2: []analysis.C2Server{
+			{Host: "93.184.216.34", Port: 2404, TLS: &tls},
+			{Host: "c2.evil.example", Port: 2405},
+			{Host: "192.168.122.7", Port: 2404},
+		}},
+	}}
+	e.srv.d.Builder = b
+}
+
+// The IOCs tab says which indicators a configuration named, and still lists
+// exactly what the exports carry.
+func TestIOCEndpointNotesTheC2ServersOfAConfiguration(t *testing.T) {
+	e, id := iocEnv(t)
+	withConfig(e)
+	rec := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/iocs", nil))
+	var got IOCList
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	note := func(in []IOCValue, v string) (string, bool) {
+		for _, x := range in {
+			if x.Value == v {
+				return x.Note, true
+			}
+		}
+		return "", false
+	}
+	if n, ok := note(got.IPs, "93.184.216.34"); !ok || n != "C2 server in the Remcos configuration (port 2404)" {
+		t.Errorf("config-only IP: %q %v", n, ok)
+	}
+	if n, ok := note(got.Domains, "c2.evil.example"); !ok || n != "C2 server in the Remcos configuration (port 2405)" {
+		t.Errorf("observed domain: %q %v", n, ok)
+	}
+	if n, ok := note(got.IPs, "93.184.215.14"); !ok || n != "" {
+		t.Errorf("plain IP: %q %v", n, ok)
+	}
+	if strings.Contains(rec.Body.String(), "192.168.122.7") {
+		t.Error("a private C2 address was listed")
+	}
+	events, _ := e.st.Load(id)
+	want := export.Collect(e.srv.d.Builder.Build(events, 0))
+	if len(got.IPs) != len(want.IPs) || len(got.Domains) != len(want.Domains) {
+		t.Errorf("endpoint %d IPs %d domains, export %d and %d", len(got.IPs), len(got.Domains), len(want.IPs), len(want.Domains))
+	}
+}
+
+// The configuration is a lane of the JSON report and a section of the HTML
+// one; its values are the sample's bytes, so they stay escaped there, and the
+// IOC section carries the note defanged next to the value.
+func TestReportsCarryTheConfigurationLane(t *testing.T) {
+	e, id := iocEnv(t)
+	withConfig(e)
+	var rep struct {
+		Config []struct {
+			Kind   string
+			Config struct {
+				Family string
+				C2     []struct{ Host string }
+			}
+		}
+	}
+	if err := json.Unmarshal(e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format=json", nil)).Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Config) != 1 || rep.Config[0].Kind != "config" || rep.Config[0].Config.Family != "Remcos" || len(rep.Config[0].Config.C2) != 3 {
+		t.Fatalf("json report: %+v", rep.Config)
+	}
+	body := e.do(httptest.NewRequest("GET", "/api/sessions/"+id+"/report?format=html", nil)).Body.String()
+	for _, want := range []string{"<h2>Malware configuration (1)</h2>", "C2 servers: Server 1", "93.184.216.34:2404 (TLS)", "Configuration: Mutex",
+		"93[.]184[.]216[.]34</td><td>C2 server in the Remcos configuration (port 2404)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("HTML report lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>alert(1)</script>") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Error("a configuration value reached the report unescaped")
+	}
+}

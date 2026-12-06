@@ -73,14 +73,14 @@ func STIX(id string, gen time.Time, iocs IOCs) ([]byte, error) {
 		indicator(or(f.Name, f.SHA256), "[file:hashes.'SHA-256' = "+patternString(f.SHA256)+"]", desc)
 	}
 	for _, d := range iocs.Domains {
-		indicator(d, "[domain-name:value = "+patternString(d)+"]", "Domain the sample looked up")
+		indicator(d, "[domain-name:value = "+patternString(d)+"]", iocs.describe(d, "Domain the sample looked up"))
 	}
 	for _, ip := range iocs.IPs {
 		typ := "ipv4-addr"
 		if strings.Contains(ip, ":") {
 			typ = "ipv6-addr"
 		}
-		indicator(ip, "["+typ+":value = "+patternString(ip)+"]", "Address the sample contacted")
+		indicator(ip, "["+typ+":value = "+patternString(ip)+"]", iocs.describe(ip, "Address the sample contacted"))
 	}
 	for _, u := range iocs.URLs {
 		indicator(u, "[url:value = "+patternString(u)+"]", "URL the sample requested")

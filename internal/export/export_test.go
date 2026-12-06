@@ -3,6 +3,7 @@ package export
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +218,167 @@ func TestModifiedPreexistingFileIsNotADroppedIOC(t *testing.T) {
 	}
 	if got[h5] || !got[h6] || !got[h7] {
 		t.Fatalf("dropped files %v: want the created file's two versions and not the modified .bashrc", got)
+	}
+}
+
+// === #39: C2 servers from malware configurations ===
+
+func c2card(family string, servers ...analysis.C2Server) analysis.Card {
+	return analysis.Card{Kind: "config", Title: analysis.TitleConfig, Config: &analysis.ConfigInfo{Family: family, C2: servers}}
+}
+
+func tlsOn() *bool { b := true; return &b }
+
+// A configuration's C2 servers are indicators under the same rules as
+// observed traffic: public addresses and real names only, and the same
+// value seen in the traffic and the configuration is one indicator.
+func TestConfigC2ServersBecomeIndicatorsUnderTheSameAddressRules(t *testing.T) {
+	v := fixture() // 93.184.215.14 (net) and c2.evil.example (dns, http) are observed
+	v.Config = []analysis.Card{c2card("Remcos",
+		analysis.C2Server{Host: "93.184.215.14", Port: 2404, TLS: tlsOn()}, // observed too
+		analysis.C2Server{Host: "93.184.216.34", Port: 2404},               // configuration only
+		analysis.C2Server{Host: "203.0.113.7", Port: 2404},                 // documentation range: not shareable
+		analysis.C2Server{Host: "192.168.1.5", Port: 80},                   // private
+		analysis.C2Server{Host: "C2.Evil.Example.", Port: 2405},            // observed, spelled differently
+		analysis.C2Server{Host: "new-c2.example.net", Port: 2405},          // configuration only
+		analysis.C2Server{Host: "printer.local", Port: 80},                 // local name
+		analysis.C2Server{Host: "late.example.net", Port: 0},               // no valid port: not a host:port
+		analysis.C2Server{Host: "late2.example.net", Port: 65536},
+	)}
+	io := Collect(v)
+	if strings.Join(io.Domains, ",") != "c2.evil.example,new-c2.example.net" {
+		t.Fatalf("domains: %v", io.Domains)
+	}
+	if strings.Join(io.IPs, ",") != "104.20.23.154,2606:4700::6810:84e5,93.184.215.14,93.184.216.34" {
+		t.Fatalf("ips: %v", io.IPs)
+	}
+	for value, want := range map[string]C2Info{
+		"93.184.215.14":      {Families: []string{"Remcos"}, Ports: []int{2404}, Observed: true},
+		"93.184.216.34":      {Families: []string{"Remcos"}, Ports: []int{2404}},
+		"c2.evil.example":    {Families: []string{"Remcos"}, Ports: []int{2405}, Observed: true},
+		"new-c2.example.net": {Families: []string{"Remcos"}, Ports: []int{2405}},
+	} {
+		got := io.C2[value]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("C2[%q] = %+v, want %+v", value, got, want)
+		}
+	}
+	if len(io.C2) != 4 {
+		t.Errorf("C2 = %+v", io.C2)
+	}
+}
+
+// The host text is the sample's own bytes: whatever the extractor let
+// through, only a syntactically valid host name may reach a blocklist.
+func TestConfigHostsMustBeValidHostnamesOrPublicAddresses(t *testing.T) {
+	good := map[string]string{
+		"UPPER.EXAMPLE.NET":     "upper.example.net",
+		"xn--bcher-kva.example": "xn--bcher-kva.example",
+		"a-b.c-d.example.org":   "a-b.c-d.example.org",
+		"sub_domain.example.io": "sub_domain.example.io", // underscores are tolerated before the last label
+		"2606:4700::6810:84e5":  "2606:4700::6810:84e5",
+		"::ffff:93.184.216.34":  "93.184.216.34",
+	}
+	bad := []string{"bad host.example", "evil.example/path", "a..b.example", "-lead.example", "trail-.example",
+		"x.123", "single", "last_.under_score", ".example.net", "ex ample.net", strings.Repeat("a", 64) + ".example",
+		"foo.local", "1.2.3.4.5", "a:b.example", "user@host.example", "", "<script>.example", "1.2.3", "café.example", "t\x00.example",
+		"example.net;rm -rf", "::1", "fe80::1", "10.0.0.1", "0x7f.0.0.1"}
+	var servers []analysis.C2Server
+	for h := range good {
+		servers = append(servers, analysis.C2Server{Host: h, Port: 80})
+	}
+	for _, h := range bad {
+		servers = append(servers, analysis.C2Server{Host: h, Port: 80})
+	}
+	v := analysis.View{Config: []analysis.Card{c2card("Remcos", servers...)}}
+	io := Collect(v)
+	got := map[string]bool{}
+	for _, s := range append(append([]string{}, io.Domains...), io.IPs...) {
+		got[s] = true
+	}
+	for in, want := range good {
+		if !got[want] {
+			t.Errorf("%q: %q is not an indicator (have %v)", in, want, got)
+		}
+		delete(got, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("indicators from hosts that must be refused: %v", got)
+	}
+}
+
+// STIX and MISP must not say "the sample contacted it" of a server the
+// configuration merely names; observed ones keep their sentence.
+func TestC2IndicatorsSayWhereTheyCameFrom(t *testing.T) {
+	v := fixture()
+	v.Config = []analysis.Card{
+		c2card("Remcos", analysis.C2Server{Host: "93.184.216.34", Port: 2404}, analysis.C2Server{Host: "c2.evil.example", Port: 2405},
+			analysis.C2Server{Host: "new-c2.example.net", Port: 2404}),
+		c2card("AnotherRat", analysis.C2Server{Host: "93.184.216.34", Port: 80}),
+	}
+	io := Collect(v)
+	gen := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	want := map[string]string{
+		"93.184.216.34":      "C2 server in the AnotherRat/Remcos configuration (port 80, 2404)",
+		"c2.evil.example":    "Domain the sample looked up; C2 server in the Remcos configuration (port 2405)",
+		"new-c2.example.net": "C2 server in the Remcos configuration (port 2404)",
+		"93.184.215.14":      "Address the sample contacted", // observed, no configuration names it
+	}
+	b, err := STIX("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, io)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bun struct{ Objects []map[string]any }
+	if err := json.Unmarshal(b, &bun); err != nil {
+		t.Fatal(err)
+	}
+	stix := map[string]string{}
+	for _, o := range bun.Objects {
+		if o["type"] == "indicator" {
+			stix[o["name"].(string)], _ = o["description"].(string)
+		}
+	}
+	m, err := MISP("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, io)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		Event struct{ Attribute []mispAttribute }
+	}
+	if err := json.Unmarshal(m, &ev); err != nil {
+		t.Fatal(err)
+	}
+	misp := map[string]string{}
+	for _, a := range ev.Event.Attribute {
+		misp[a.Value] = a.Comment
+	}
+	for value, desc := range want {
+		if stix[value] != desc {
+			t.Errorf("STIX %s: %q, want %q", value, stix[value], desc)
+		}
+		if misp[value] != desc {
+			t.Errorf("MISP %s: %q, want %q", value, misp[value], desc)
+		}
+	}
+	// One indicator per value however many configurations name it, and
+	// the same bytes on a second export.
+	if n := strings.Count(string(b), "93.184.216.34'"); n != 1 {
+		t.Errorf("STIX has %d indicators for 93.184.216.34", n)
+	}
+	again, _ := STIX("5c2cc5ca-c001-473c-867b-4b452686d3a7", gen, Collect(v))
+	if !bytes.Equal(b, again) {
+		t.Error("two exports differ")
+	}
+}
+
+// A view without a configuration exports exactly what it did before #39.
+func TestViewWithoutConfigurationHasNoC2Marks(t *testing.T) {
+	if io := Collect(fixture()); io.C2 != nil {
+		t.Fatalf("C2 = %+v", io.C2)
+	}
+	v := fixture()
+	v.Config = []analysis.Card{{Kind: "config"}} // a card without its structured side
+	if io := Collect(v); io.C2 != nil || len(io.IPs) != 3 {
+		t.Fatalf("C2 = %+v, ips %v", io.C2, io.IPs)
 	}
 }

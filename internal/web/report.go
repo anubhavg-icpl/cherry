@@ -109,6 +109,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	h := htmlReport{Report: rep, Lanes: []lane{
 		{"Processes", rep.Proc}, {"Persistence", rep.Reg}, {"Files", rep.File}, {"Network", rep.Net}, {"HTTP", rep.HTTP}, {"DNS", rep.DNS}, {"IDS alerts", rep.IDS},
+		{"Malware configuration", rep.Config},
 	}, IOCs: iocList(id, export.Collect(rep.View))}
 	if len(rep.Sample) > 0 {
 		var info sample.Info

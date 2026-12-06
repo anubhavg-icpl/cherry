@@ -5,6 +5,8 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 ### Added
 - A simulated user for autorun runs on Windows guests: the agent starts
   `cherry-agent human` in the console user's session (CreateProcessAsUser,
@@ -66,28 +68,6 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
-- YARA, capa and Suricata get a HOME when Cherry has none (a systemd
-  service): yr 1.25.0 crashed with SIGFPE on a real ruleset without it,
-  so drops were never scanned on a service-run host.
-- A remote-guest host starts without qemu-img/vncviewer.
-- A malware family matched by two rule packs (YARA Forge ships CAPE's
-  rules renamed) adds its weight once; both rules are still listed.
-- CAPE family names come out right for every cape_type spelling in the
-  pinned rules ("X payload", "X Loader"), not only "X Payload".
-- `sh -c` run by the guest OS itself (cron, anacron, atd, run-parts,
-  systemd, acpid) is no longer tagged T1059.004: cron's debian-sa1 job
-  tagged every Ubuntu run.
-- rundll32 loading a Windows DLL with no script or URL (svchost's
-  `PcaSvc.dll,PcaPatchSdbTask`) is no longer tagged T1218.011; a DLL from
-  outside the Windows directory, or mshtml/url.dll fed a script or URL, is.
-- A guest can no longer post event types the host writes itself (yara,
-  samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
-  guest could have forged a YARA match and chosen its own verdict.
-- The MITM proxy could hang shutdown: a connection accepted just as the
-  run stopped was never closed, so a silent client kept Serve waiting.
-- Remote guests: the guest API refused every guest and DNS was forwarded
-  to the network address; GuestNets now carries the host's address, as
-  the libvirt layer's does.
 - Samples start by themselves, as on any.run: a new "Start the sample
   automatically" option (on by default) makes the guest start the zip's
   file once its baselines are taken, as the logged-in user (a double-click
@@ -238,6 +218,28 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- YARA, capa and Suricata get a HOME when Cherry has none (a systemd
+  service): yr 1.25.0 crashed with SIGFPE on a real ruleset without it,
+  so drops were never scanned on a service-run host.
+- A remote-guest host starts without qemu-img/vncviewer.
+- A malware family matched by two rule packs (YARA Forge ships CAPE's
+  rules renamed) adds its weight once; both rules are still listed.
+- CAPE family names come out right for every cape_type spelling in the
+  pinned rules ("X payload", "X Loader"), not only "X Payload".
+- `sh -c` run by the guest OS itself (cron, anacron, atd, run-parts,
+  systemd, acpid) is no longer tagged T1059.004: cron's debian-sa1 job
+  tagged every Ubuntu run.
+- rundll32 loading a Windows DLL with no script or URL (svchost's
+  `PcaSvc.dll,PcaPatchSdbTask`) is no longer tagged T1218.011; a DLL from
+  outside the Windows directory, or mshtml/url.dll fed a script or URL, is.
+- A guest can no longer post event types the host writes itself (yara,
+  samplefile, capa, ids, sample, dns, httpdump, drop, guest): malware in the
+  guest could have forged a YARA match and chosen its own verdict.
+- The MITM proxy could hang shutdown: a connection accepted just as the
+  run stopped was never closed, so a silent client kept Serve waiting.
+- Remote guests: the guest API refused every guest and DNS was forwarded
+  to the network address; GuestNets now carries the host's address, as
+  the libvirt layer's does.
 - A sample deleting its own file is reported even when the analyst's home
   holds more than the scanner's 20000-entry cap: a capped scan used to
   report no deletions at all. The Linux Desktop is now scanned first and

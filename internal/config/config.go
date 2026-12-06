@@ -7,6 +7,10 @@
 //   - GuestPort (8000) and the bridge name (cherry0) are a wire contract with
 //     the guest agent (internal/agent) and the firewall (internal/firewall);
 //     change them together.
+//   - ScreenPort (5900) is the same kind of contract in the other direction:
+//     the host connects to it on the guest. The Windows agent listens there,
+//     a Linux desktop image's VNC server must too, and the security group
+//     opens exactly this port from the host (docs/REMOTE-GUESTS.md).
 package config
 
 import (
@@ -22,7 +26,8 @@ const (
 	GuestPort    = 8000             // guest-facing HTTP API; used by internal/agent and opened by internal/firewall
 	ProxyPort    = 8080             // transparent MITM proxy; internal/firewall redirects guest 80/443 here
 	DNSPort      = 8053             // DNS recorder (capture.DNSProxy); internal/firewall redirects guest udp/tcp 53 here
-	VNCPort      = 5901             // fixed VNC display of the sandbox VM
+	VNCPort      = 5901             // fixed VNC display of the sandbox VM (libvirt mode: loopback on the host)
+	ScreenPort   = 5900             // remote guests: the guest's screen server (RFB), dialled BY the host; internal/rfb, docs/REMOTE-GUESTS.md
 	Bridge       = "cherry0"        // libvirt bridge; internal/firewall keys its rules off this name
 	DefaultUI    = "127.0.0.1:5006" // analyst UI: loopback only, never exposed to the guest
 	DefaultModel = "qwen2.5:14b"

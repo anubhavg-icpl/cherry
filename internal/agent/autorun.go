@@ -44,12 +44,13 @@ func (a *Agent) fetchAutorun(ctx context.Context) string {
 	return string(b)
 }
 
-// startAutorun starts entry (relative to Dest) and logs the outcome.
-func (a *Agent) startAutorun(entry string) {
+// startAutorun starts entry (relative to Dest), logs the outcome and
+// returns the started file's path, or "" when nothing was started.
+func (a *Agent) startAutorun(entry string) string {
 	p := filepath.Join(a.cfg.Dest, filepath.FromSlash(entry))
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
 		a.cfg.Logf("autorun: %s is not an extracted file: %v", entry, err)
-		return
+		return ""
 	}
 	home := filepath.Dir(filepath.Dir(a.cfg.Dest)) // Dest is <home>/Desktop/temp
 	start := startSample
@@ -58,7 +59,8 @@ func (a *Agent) startAutorun(entry string) {
 	}
 	if err := start(p, home); err != nil {
 		a.cfg.Logf("autorun: starting %s: %v", p, err)
-		return
+		return ""
 	}
 	a.cfg.Logf("autorun: started %s", p)
+	return p
 }

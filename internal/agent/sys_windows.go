@@ -120,3 +120,19 @@ func FileRoots(home string) []FileRoot {
 		{Dir: filepath.Join(sys, "Tasks"), Depth: 2},
 	}
 }
+
+// dosDevices maps each drive's NT device name to the drive (C: etc.), for
+// dosPath (etw.go). Here rather than in etw_windows.go because the memory
+// dumper (memdump_windows.go) needs it on every architecture.
+func dosDevices() map[string]string {
+	out := map[string]string{}
+	buf := make([]uint16, windows.MAX_PATH)
+	for c := 'A'; c <= 'Z'; c++ {
+		drive := string(c) + ":"
+		d, _ := windows.UTF16PtrFromString(drive)
+		if n, err := windows.QueryDosDevice(d, &buf[0], uint32(len(buf))); err == nil && n > 0 {
+			out[windows.UTF16ToString(buf)] = drive
+		}
+	}
+	return out
+}

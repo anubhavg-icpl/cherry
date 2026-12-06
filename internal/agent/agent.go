@@ -4,8 +4,9 @@
 // WIRE CONTRACT with internal/guestapi (change both together): poll
 // GET /currentsession (body = session id or exactly "no"), fetch GET /download
 // (sample zip) or, on a URL run, GET /url (openurl.go), POST JSON to
-// /api/post/<proctree|proc|reg|net|file>, POST
-// raw dropped-file bytes to /api/drop (files.go).
+// /api/post/<proctree|proc|reg|net|file|memdump>, POST
+// raw dropped-file bytes and process memory dumps to /api/drop (files.go,
+// memdump.go).
 //
 // Behaviour kept from the script on purpose: samples are only extracted, never
 // executed (the analyst launches them); a failed download or unzip does not
@@ -46,7 +47,15 @@ type Config struct {
 	// StartSample starts an autorun sample as the owner of home
 	// (autorun.go); nil = the OS's startSample.
 	StartSample func(path, home string) error
-	Logf        func(string, ...any)
+	// DumpMemory reads a process's memory for the host's YARA (memdump.go);
+	// nil = this OS's reader (Windows only; elsewhere no dumps).
+	DumpMemory MemDumper
+	// DumpDir holds dumps until uploaded; "" = beside the agent's binary.
+	DumpDir string
+	// MemdumpAt are the dump rounds' offsets from the autorun start; nil =
+	// defaultMemdumpAt.
+	MemdumpAt []time.Duration
+	Logf      func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
@@ -138,6 +147,7 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	}
 	cctx, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	var md *memdumper
 	primed := a.startCollectors(cctx, &wg)
 	if isURL {
 		// Only once every collector has its baseline: a browser started
@@ -152,7 +162,15 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 		// own process would be part of them and never reported.
 		select {
 		case <-primed:
-			a.startAutorun(auto)
+			// The memory-dump baseline is read just before the start, so
+			// everything the sample spawns is new to it (memdump.go).
+			before, err := a.cfg.Sources.Procs.Processes()
+			if err != nil {
+				a.cfg.Logf("memdump baseline: %v", err)
+			}
+			if started := a.startAutorun(auto); started != "" && err == nil {
+				md = a.startMemdumps(cctx, &wg, before, started)
+			}
 		case <-ctx.Done():
 		}
 	}
@@ -169,6 +187,15 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 	}
 	stop()
 	wg.Wait()
+	// "end" round: only when the agent itself is stopping (service stop,
+	// guest shutdown) while the host still runs the session. When the HOST
+	// ends the session there is nothing to do: it refuses posts and drops
+	// once the session is over (guestapi: 409), so a dump then is wasted.
+	if md != nil && ctx.Err() != nil {
+		ectx, cancel := context.WithTimeout(context.Background(), memdumpEndWait)
+		md.round(ectx, reasonEnd, reasonEnd)
+		cancel()
+	}
 	return next
 }
 
@@ -394,10 +421,15 @@ func (a *Agent) watchFileWrites(ctx context.Context, wg *sync.WaitGroup, fsc *fi
 const execFlush = 250 * time.Millisecond
 
 // upload sends one dropped file's bytes; the host hashes them itself.
-func (a *Agent) upload(ctx context.Context, path string) {
+func (a *Agent) upload(ctx context.Context, path string) { a.uploadAs(ctx, path, path) }
+
+// uploadAs sends the bytes of the file at path as a drop named guestPath:
+// memory dumps are temp files reported as "memory:<pid>:<image>"
+// (memdump.go). guestPath is data to the host, never checked here.
+func (a *Agent) uploadAs(ctx context.Context, path, guestPath string) {
 	f, err := os.Open(path)
 	if err != nil {
-		a.cfg.Logf("drop %s: %v", path, err)
+		a.cfg.Logf("drop %s: %v", guestPath, err)
 		return
 	}
 	defer f.Close()
@@ -406,11 +438,11 @@ func (a *Agent) upload(ctx context.Context, path string) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-Cherry-Path", url.PathEscape(path)) // header-safe whatever the name
+	req.Header.Set("X-Cherry-Path", url.PathEscape(guestPath)) // header-safe whatever the name
 	resp, err := a.upc.Do(req)
 	if err != nil {
 		if ctx.Err() == nil {
-			a.cfg.Logf("drop %s: %v", path, err)
+			a.cfg.Logf("drop %s: %v", guestPath, err)
 		}
 		return
 	}

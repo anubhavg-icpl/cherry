@@ -35,6 +35,8 @@ All notable changes to Cherry. The format follows
   service): yr 1.25.0 crashed with SIGFPE on a real ruleset without it,
   so drops were never scanned on a service-run host.
 - A remote-guest host starts without qemu-img/vncviewer.
+- The MITM proxy could hang shutdown: a connection accepted just as the
+  run stopped was never closed, so a silent client kept Serve waiting.
 - Remote guests: the guest API refused every guest and DNS was forwarded
   to the network address; GuestNets now carries the host's address, as
   the libvirt layer's does.

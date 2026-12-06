@@ -106,7 +106,16 @@ func (p *Proxy) Serve(ctx context.Context, ln net.Listener) error {
 			c.Close() // shed load rather than let a flood exhaust fds
 			continue
 		}
+		// Checked under mu, which the shutdown sweep above also holds: a conn
+		// accepted after the sweep ran would otherwise never be closed, and
+		// a silent client would then hang wg.Wait (and the host's exit).
 		mu.Lock()
+		if ctx.Err() != nil {
+			mu.Unlock()
+			c.Close()
+			<-sem
+			return nil
+		}
 		live[c] = struct{}{}
 		mu.Unlock()
 		wg.Add(1)

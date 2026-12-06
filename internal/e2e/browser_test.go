@@ -420,9 +420,11 @@ func TestUIToAPIToGuestAgentAndBackEndToEnd(t *testing.T) {
 	if err1 != nil || err2 != nil {
 		t.Fatalf("export link: %v %v", err1, err2)
 	}
+	// The page starts the sample by default; the line says so.
+	sid, auto, ok2 := strings.Cut(sid, " · started ")
 	_, hash, ok := strings.Cut(sid, " · SHA-256 ")
-	if !ok || len(hash) != 64 {
-		t.Fatalf("sample line %q", sid)
+	if !ok || !ok2 || len(hash) != 64 || auto != "evil.exe automatically" {
+		t.Fatalf("sample line %q, autorun %q", sid, auto)
 	}
 	rres, err := http.Get(uiSrv.URL + href)
 	if err != nil {

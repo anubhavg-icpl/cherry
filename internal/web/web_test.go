@@ -4,6 +4,7 @@
 package web
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -650,5 +651,76 @@ func TestOfflineRunIsPassedOnAndEndsWithTheRun(t *testing.T) {
 	}
 	if rec := e.do(req("0")); rec.Code != 200 || e.vm.offline.Load() || e.srv.Offline() {
 		t.Fatalf("online run after an offline one: %d, VM offline %v", rec.Code, e.vm.offline.Load())
+	}
+}
+
+// : "autorun" picks the entry the guest starts (the one program in the
+// zip), records it in the session, and a later run without it removes the
+// choice, so no guest ever starts an earlier run's file. An ambiguous zip
+// or a bad name is refused before the VM is touched.
+func TestAutorunPicksTheEntryAndNeverOutlivesItsRun(t *testing.T) {
+	e := newEnv(t, fakeAI{})
+	zipOf := func(names ...string) []byte {
+		var b bytes.Buffer
+		zw := zip.NewWriter(&b)
+		for _, n := range names {
+			w, _ := zw.Create(n)
+			w.Write([]byte("x"))
+		}
+		zw.Close()
+		return b.Bytes()
+	}
+	req := func(autorun string, z []byte) *http.Request {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		mw.WriteField("os", "linux-deb")
+		mw.WriteField("autorun", autorun)
+		fw, _ := mw.CreateFormFile("sample", "s.zip")
+		fw.Write(z)
+		mw.Close()
+		r := httptest.NewRequest("POST", "/api/run", &buf)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		return r
+	}
+	for _, bad := range []struct {
+		autorun string
+		zip     []byte
+	}{{"1", zipOf("a.exe", "b.exe")}, {"../evil.exe", zipOf("a.exe")}, {"missing.exe", zipOf("a.exe")}} {
+		if rec := e.do(req(bad.autorun, bad.zip)); rec.Code != 400 || e.vm.runs.Load() != 0 {
+			t.Fatalf("%q: %d %s, %d runs", bad.autorun, rec.Code, rec.Body, e.vm.runs.Load())
+		}
+	}
+	rec := e.do(req("1", zipOf("docs/readme.txt", "docs/payload.exe")))
+	if b, _ := os.ReadFile(e.cfg.CurrentAutorun()); rec.Code != 200 || string(b) != "docs/payload.exe" {
+		t.Fatalf("autorun run: %d %s; autorun file %q", rec.Code, rec.Body, b)
+	}
+	var run struct{ Session string }
+	json.Unmarshal(rec.Body.Bytes(), &run)
+	evs, _ := e.st.Load(run.Session)
+	if len(evs) == 0 || !strings.Contains(string(evs[0].Data), `"autorun":"docs/payload.exe"`) {
+		t.Fatalf("session does not record the autorun: %+v", evs)
+	}
+	e.post("/api/stop", `{"os":"linux-deb"}`)
+	if rec := e.do(req("0", zipOf("a.exe"))); rec.Code != 200 {
+		t.Fatalf("manual run: %d", rec.Code)
+	}
+	if _, err := os.Stat(e.cfg.CurrentAutorun()); !os.IsNotExist(err) {
+		t.Fatalf("a manual run still has the earlier run's autorun: %v", err)
+	}
+	e.post("/api/stop", `{"os":"linux-deb"}`)
+	// A URL run opens its URL; an autorun field there must not start a file.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	mw.WriteField("os", "linux-deb")
+	mw.WriteField("autorun", "1")
+	mw.WriteField("url", "https://phish.example/")
+	mw.Close()
+	r := httptest.NewRequest("POST", "/api/run", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	if rec := e.do(r); rec.Code != 200 {
+		t.Fatalf("url run: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(e.cfg.CurrentAutorun()); !os.IsNotExist(err) {
+		t.Fatalf("a URL run has an autorun file: %v", err)
 	}
 }

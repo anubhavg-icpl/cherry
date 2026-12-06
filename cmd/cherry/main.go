@@ -93,7 +93,7 @@ func run(root string) error {
 	defer enricher.Close()
 
 	guest := &guestapi.Server{
-		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(),
+		Store: store, AgentExe: cfg.AgentExe(), AgentLinux: cfg.AgentLinux(), SampleZip: cfg.CurrentZip(), RunURL: cfg.CurrentURL(), Autorun: cfg.CurrentAutorun(),
 		CACert: ca.CertDER(), InstallCommand: vm.InstallCommand, DropsDir: cfg.DropsDir, Logf: log.Printf,
 	}
 	guest.ScanDrop = scanDrops(yaraScanner(cfg, store), capaQueue(ctx, store))
@@ -109,7 +109,7 @@ func run(root string) error {
 	proxy := capture.NewProxy(ca, record)
 	dns := &capture.DNSProxy{Upstream: capture.GuestResolver(machines.GuestNets), Sink: record, Logf: log.Printf}
 	fwCheck := func() error {
-		return firewall.Check(firewall.StampPath, firewall.Config{Bridge: config.Bridge,
+		return firewall.Check(firewall.StampPath, firewall.Config{Bridge: guestBridge(machines),
 			GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort})
 	}
 	if err := fwCheck(); err != nil {
@@ -195,12 +195,27 @@ func run(root string) error {
 // connectVMs never fails: without libvirt Cherry runs with offlineVM (see
 // offline.go) so sessions can still be reviewed.
 func connectVMs(cfg config.Config) machines {
+	if r, ok, err := remoteFromEnv(getenv); ok {
+		if err != nil {
+			log.Fatalf("remote guests: %v", err)
+		}
+		log.Printf("remote guests on %s (%s), host %s: no VMs are managed", r.iface, r.net, r.hostIP)
+		return r
+	}
 	m, err := vm.Connect(cfg)
 	if err != nil {
 		log.Printf("warning: libvirt (%s) not reachable: %v; VM actions are disabled, replay and the UI still work", config.LibvirtURI, err)
 		return offlineVM{err}
 	}
 	return m
+}
+
+// guestBridge is the interface the capture firewall must face.
+func guestBridge(m machines) string {
+	if r, ok := m.(remoteGuests); ok {
+		return r.iface
+	}
+	return config.Bridge
 }
 
 func guardedListen(port int, nets func() []netip.Prefix) (net.Listener, error) {

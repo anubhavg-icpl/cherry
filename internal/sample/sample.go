@@ -50,6 +50,9 @@ type Info struct {
 	URL   string `json:"url,omitempty"` // a URL run (#19): no file, so no hashes
 	// Offline: the run had fake internet (#34); nothing left the VM network.
 	Offline bool `json:"offline,omitempty"`
+	// Autorun: the entry the guest started by itself; "" = the
+	// analyst starts the sample.
+	Autorun string `json:"autorun,omitempty"`
 }
 
 // Describe hashes the zip at path (uploaded as name) and its entries.

@@ -18,6 +18,16 @@ All notable changes to Cherry. The format follows
   capture CA in the system store and Firefox, and records processes (/proc),
   TCP connections and autostart files (cron, systemd, shell profiles, XDG
   autostart, ld.so.preload, SSH keys, sudoers) (#13).
+- Samples start by themselves, as on any.run: a new "Start the sample
+  automatically" option (on by default) makes the guest start the zip's
+  file once its baselines are taken, as the logged-in user (a double-click
+  on Windows, an exec on Linux). The host picks the entry (the only file,
+  or the only program; otherwise the form names it) and serves it at
+  GET /autorun only during the run; the session records it.
+- Remote guests: with CHERRY_REMOTE_IFACE / CHERRY_REMOTE_NET /
+  CHERRY_REMOTE_HOST_IP set, Cherry drives no VMs and analyses guests that
+  already run elsewhere (cloud instances, one fresh guest per run); the
+  capture firewall takes `-bridge <guest-facing NIC>`.
 - Windows guests report every process start and file write from the
   kernel's own trace (#37, ETW "NT Kernel Logger", read through TDH): the
   command line comes in the event, so a process that lived milliseconds

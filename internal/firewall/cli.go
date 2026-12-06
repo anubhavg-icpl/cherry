@@ -122,6 +122,7 @@ func detectWAN() (string, error) {
 func Run(args []string) error {
 	fs := flag.NewFlagSet("firewall", flag.ContinueOnError)
 	wan := fs.String("wan", "", "WAN interface (default: from the default route)")
+	bridge := fs.String("bridge", config.Bridge, "guest-facing interface: the libvirt bridge, or a cloud host's NIC in the guest subnet (remote guests)")
 	net := fs.String("net", "192.168.222.0/24", "guest network (private IPv4 CIDR)")
 	remove := fs.Bool("remove", false, "delete the cherry firewall table and exit")
 	install := fs.Bool("install-unit", false, "apply now and install+enable a systemd unit that re-applies at every boot")
@@ -166,6 +167,9 @@ func Run(args []string) error {
 	// What the unit passes at boot: only what the analyst chose; the WAN is
 	// re-detected each boot unless pinned now.
 	unitArgs := []string{"-net", prefix.String()}
+	if *bridge != config.Bridge {
+		unitArgs = append(unitArgs, "-bridge", *bridge)
+	}
 	if *wan != "" {
 		unitArgs = append(unitArgs, "-wan", *wan)
 	}
@@ -174,7 +178,7 @@ func Run(args []string) error {
 			return err
 		}
 	}
-	c := Config{Bridge: config.Bridge, VMNet: prefix, WAN: *wan, GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort}
+	c := Config{Bridge: *bridge, VMNet: prefix, WAN: *wan, GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort}
 	chains, err := Ruleset(c) // validate before touching the kernel
 	if err != nil {
 		return err

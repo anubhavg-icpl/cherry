@@ -79,6 +79,11 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		info, infoErr = sample.Describe(s.d.Cfg.CurrentZip(), upName)
 	}
 	info.Offline = q.Offline
+	if err := s.saveAutorun(q, info, infoErr); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	info.Autorun = s.autorunName()
 	if err := s.d.VM.Run(osName, q.Offline); err != nil {
 		writeErr(w, 500, "failed to start VM: "+err.Error())
 		return
@@ -153,6 +158,7 @@ type runReq struct {
 	Name    string        // the upload's base file name ("" on a URL run)
 	URL     string        // a URL run's URL (#19; "" on a file run)
 	Offline bool          // fake internet (#34): nothing leaves the VM network
+	Autorun string        // "" none, "1" pick the entry, else the entry's name
 }
 
 // receiveUpload streams the multipart body and returns the validated request:
@@ -194,6 +200,18 @@ func (s *Server) receiveUpload(r *http.Request) (runReq, error) {
 			case "0", "":
 			default:
 				return bad("offline must be 0 or 1")
+			}
+		case "autorun":
+			b, _ := io.ReadAll(io.LimitReader(part, 256))
+			switch v := strings.TrimSpace(string(b)); v {
+			case "0", "":
+			case "1":
+				q.Autorun = v
+			default:
+				if err := sample.ValidEntry(v); err != nil {
+					return bad("autorun: %v", err)
+				}
+				q.Autorun = v
 			}
 		case "url":
 			if !validOS(q.OS) {
@@ -261,6 +279,35 @@ func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.armTimerLocked(s.runID)
 	writeJSON(w, 200, map[string]any{"remaining_ms": s.deadline.Sub(s.now()).Milliseconds()})
+}
+
+// saveAutorun writes the entry the guest starts or removes a stale
+// one: every run decides afresh, so a later run never starts an earlier
+// run's choice.
+func (s *Server) saveAutorun(q runReq, info sample.Info, infoErr error) error {
+	dst := s.d.Cfg.CurrentAutorun()
+	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if q.Autorun == "" || q.URL != "" {
+		return nil // a URL run opens its URL instead
+	}
+	if infoErr != nil {
+		return fmt.Errorf("autorun: the zip could not be read: %v", infoErr)
+	}
+	name, err := info.AutorunEntry(q.Autorun)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst+".part", []byte(name), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(dst+".part", dst)
+}
+
+func (s *Server) autorunName() string {
+	b, _ := os.ReadFile(s.d.Cfg.CurrentAutorun())
+	return string(b)
 }
 
 // saveURL makes this a URL run: the guest finds the URL at /url and no zip

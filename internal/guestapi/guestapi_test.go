@@ -16,7 +16,7 @@ func newServer(t *testing.T) (*httptest.Server, *session.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st := session.NewStore(filepath.Join(dir, "sessions"))
-	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"), RunURL: filepath.Join(dir, "current.url"),
+	s := &Server{Store: st, AgentExe: filepath.Join(dir, "cherry-agent.exe"), AgentLinux: filepath.Join(dir, "cherry-agent-linux"), SampleZip: filepath.Join(dir, "current.zip"), RunURL: filepath.Join(dir, "current.url"), Autorun: filepath.Join(dir, "current.autorun"),
 		CACert: []byte{0x30, 0x82}, InstallCommand: func(o, ip string) string { return "cmd " + o + " " + ip },
 		DropsDir: func(id string) string { return filepath.Join(dir, "drops", id) }}
 	ts := httptest.NewServer(s.Handler())
@@ -202,5 +202,19 @@ func TestRunURLIsServedOnlyDuringAURLRun(t *testing.T) {
 	os.Remove(filepath.Join(dir, "current.url"))
 	if code, _ := get(t, ts.URL+"/url"); code != 404 {
 		t.Fatalf("file run: %d", code)
+	}
+}
+
+// The entry to start is served only during a session: a guest polling
+// between runs must never start the last run's sample again.
+func TestAutorunIsServedOnlyDuringASession(t *testing.T) {
+	ts, st, dir := newServer(t)
+	os.WriteFile(filepath.Join(dir, "current.autorun"), []byte("payload.exe"), 0o644)
+	if code, _ := get(t, ts.URL+"/autorun"); code != 404 {
+		t.Fatalf("no session: %d", code)
+	}
+	st.Start()
+	if code, body := get(t, ts.URL+"/autorun"); code != 200 || body != "payload.exe" {
+		t.Fatalf("autorun: %d %q", code, body)
 	}
 }

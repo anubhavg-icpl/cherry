@@ -422,3 +422,59 @@ func TestBackToBackRunsStartANewSession(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// The agent starts the host's autorun entry once, after the
+// baselines, from Dest; a name escaping Dest is never started.
+func TestAutorunStartsTheSampleAfterTheBaseline(t *testing.T) {
+	for _, c := range []struct{ entry, want string }{{"dir/payload.exe", "dir/payload.exe"}, {"../escape.exe", ""}} {
+		h := newHost(t, makeZip(t, map[string]string{"dir/payload.exe": "MZ"}))
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /autorun", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(c.entry)) })
+		mux.Handle("/", h.srv.Config.Handler)
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		dest := filepath.Join(t.TempDir(), "home", "Desktop", "temp")
+		// A real file where "../escape.exe" points: only the name check
+		// keeps the agent from starting it.
+		os.MkdirAll(filepath.Dir(dest), 0o755)
+		os.WriteFile(filepath.Join(filepath.Dir(dest), "escape.exe"), []byte("MZ"), 0o755)
+		src := &fakeSrc{procs: []Proc{{PID: 1, Name: "init"}}}
+		started := make(chan string, 4)
+		primedAt := make(chan struct{})
+		var once sync.Once
+		probe := &probeSrc{src, func() { once.Do(func() { close(primedAt) }) }}
+		a, _ := New(Config{BaseURL: srv.URL, Dest: dest, Sources: Sources{Procs: probe, Net: src, Reg: src},
+			PollIdle: 5 * time.Millisecond, PollActive: 5 * time.Millisecond, TreeEvery: time.Hour, SniffEvery: 5 * time.Millisecond, Logf: t.Logf,
+			StartSample: func(p, home string) error {
+				select {
+				case <-primedAt:
+				default:
+					t.Error("started before the process baseline")
+				}
+				if home != filepath.Dir(filepath.Dir(dest)) {
+					t.Errorf("home %s", home)
+				}
+				started <- p
+				return nil
+			}})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { a.Run(ctx); close(done) }()
+		h.session.Store("s1")
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+		<-done
+		close(started)
+		var got []string
+		for p := range started {
+			got = append(got, p)
+		}
+		want := []string{}
+		if c.want != "" {
+			want = []string{filepath.Join(dest, filepath.FromSlash(c.want))}
+		}
+		if len(got) != len(want) || (len(want) == 1 && got[0] != want[0]) {
+			t.Fatalf("%q: started %v, want %v", c.entry, got, want)
+		}
+	}
+}

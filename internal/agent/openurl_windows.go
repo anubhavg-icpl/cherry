@@ -22,13 +22,36 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func init() { openBrowser = openBrowserWindows }
+func init() { openBrowser, startSample = openBrowserWindows, startSampleWindows }
 
 func openBrowserWindows(url, _ string) error {
 	explorer := filepath.Join(os.Getenv("SystemRoot"), "explorer.exe")
+	return explorerAsConsoleUser(url, func() error {
+		return exec.Command(explorer, url).Start() // not a service: already in the user's session
+	})
+}
+
+// startSampleWindows starts a sample the way a double-click does:
+// `explorer.exe "<path>"` in the console user's session, so the shell's
+// file association applies and the sample's parent is the user's
+// explorer. With no one logged in at the console (a cloud guest) it falls
+// back to `cmd /c start` from the agent's own session; the path contains
+// no quote (sample.ValidEntry).
+func startSampleWindows(path, _ string) error {
+	return explorerAsConsoleUser(path, func() error {
+		c := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/c", "start", "", path)
+		c.Dir = filepath.Dir(path)
+		return c.Start()
+	})
+}
+
+// explorerAsConsoleUser runs `explorer.exe "<target>"` as the console user,
+// or fallback when there is no console user token.
+func explorerAsConsoleUser(target string, fallback func() error) error {
+	explorer := filepath.Join(os.Getenv("SystemRoot"), "explorer.exe")
 	var tok windows.Token
 	if err := windows.WTSQueryUserToken(windows.WTSGetActiveConsoleSessionId(), &tok); err != nil {
-		return exec.Command(explorer, url).Start() // not a service: already in the user's session
+		return fallback()
 	}
 	defer tok.Close()
 	var env *uint16
@@ -36,7 +59,7 @@ func openBrowserWindows(url, _ string) error {
 		return err
 	}
 	defer windows.DestroyEnvironmentBlock(env)
-	cmdline, err := windows.UTF16PtrFromString(`"` + explorer + `" "` + url + `"`)
+	cmdline, err := windows.UTF16PtrFromString(`"` + explorer + `" "` + target + `"`)
 	if err != nil {
 		return err
 	}

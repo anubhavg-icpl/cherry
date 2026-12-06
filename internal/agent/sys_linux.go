@@ -11,6 +11,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -244,11 +245,49 @@ func FileRoots(home string) []FileRoot {
 	}
 }
 
-func init() { openBrowser = openBrowserLinux }
+func init() { openBrowser, startSample = openBrowserLinux, startSampleLinux }
 
 // openBrowserLinux runs `xdg-open url` as the owner of home, inside their
 // desktop session (desktopEnv). It returns once the opener has started.
 func openBrowserLinux(url, home string) error {
+	opener, err := exec.LookPath("xdg-open")
+	if err != nil {
+		return errors.New("xdg-open not found (install xdg-utils)")
+	}
+	return runAsOwner(home, []string{opener, url}, home, true)
+}
+
+// startSampleLinux executes a sample as the owner of home, in their
+// desktop session when there is one (a cloud guest has none: then with a
+// plain login environment). A file without the execute bit or an ELF/#!
+// header is run by /bin/sh, as `sh file` from a terminal would.
+func startSampleLinux(path, home string) error {
+	if err := os.Chmod(path, 0o755); err != nil {
+		return err
+	}
+	argv := []string{path}
+	if head, err := readHead(path, 4); err != nil || !(bytes.HasPrefix(head, []byte("\x7fELF")) || bytes.HasPrefix(head, []byte("#!"))) {
+		argv = []string{"/bin/sh", path}
+	}
+	return runAsOwner(home, argv, filepath.Dir(path), false)
+}
+
+func readHead(path string, n int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b := make([]byte, n)
+	k, err := io.ReadFull(f, b)
+	return b[:k], err
+}
+
+// runAsOwner starts argv as the owner of home (never root), with their
+// supplementary groups and, when there is one, their desktop session's
+// environment; needDesktop makes a missing session an error. It returns
+// once the process has started and reaps it in the background.
+func runAsOwner(home string, argv []string, dir string, needDesktop bool) error {
 	fi, err := os.Stat(home)
 	if err != nil {
 		return err
@@ -262,21 +301,19 @@ func openBrowserLinux(url, home string) error {
 		return err
 	}
 	runtimeDir := fmt.Sprintf("/run/user/%d", st.Uid)
-	ents, err := os.ReadDir(runtimeDir)
-	if err != nil {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	if ents, err := os.ReadDir(runtimeDir); err == nil {
+		names := make([]string, len(ents))
+		for i, e := range ents {
+			names[i] = e.Name()
+		}
+		cmd.Env = desktopEnv(int(st.Uid), u.Username, home, runtimeDir, names, func(p string) bool { _, err := os.Stat(p); return err == nil })
+	} else if needDesktop {
 		return fmt.Errorf("no desktop session for %s (log in on the VM screen first): %v", u.Username, err)
+	} else {
+		cmd.Env = []string{"HOME=" + home, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
 	}
-	names := make([]string, len(ents))
-	for i, e := range ents {
-		names[i] = e.Name()
-	}
-	opener, err := exec.LookPath("xdg-open")
-	if err != nil {
-		return errors.New("xdg-open not found (install xdg-utils)")
-	}
-	cmd := exec.Command(opener, url)
-	cmd.Dir = home
-	cmd.Env = desktopEnv(int(st.Uid), u.Username, home, runtimeDir, names, func(p string) bool { _, err := os.Stat(p); return err == nil })
 	// The user's supplementary groups too (video, audio, ...): an empty list
 	// would be applied otherwise.
 	var groups []uint32

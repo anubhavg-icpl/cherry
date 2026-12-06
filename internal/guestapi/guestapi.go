@@ -42,6 +42,7 @@ type Server struct {
 	AgentLinux     string                             // path to the built Linux agent
 	SampleZip      string                             // path to db/current.zip
 	RunURL         string                             // path to db/current.url
+	Autorun        string                             // path to db/current.autorun; "" = never
 	CACert         []byte                             // DER; nil disables /ca.cer
 	InstallCommand func(osName, hostIP string) string // vm.InstallCommand
 	DropsDir       func(session string) string        // config.DropsDir; nil refuses drops
@@ -66,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/post/{typ}", s.post)
 	mux.HandleFunc("POST /api/drop", s.drop)
 	mux.HandleFunc("GET /url", s.runURL)
+	mux.HandleFunc("GET /autorun", s.autorun)
 	// Prefix routes: the guest protocol has always matched these with startswith, so
 	// keep accepting query strings or suffixes after them.
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +149,17 @@ func (s *Server) runURL(w http.ResponseWriter, r *http.Request) {
 	s.Store.Touch()
 	b, err := os.ReadFile(s.RunURL)
 	if _, active := s.Store.Current(); err != nil || !active || s.RunURL == "" {
+		http.NotFound(w, r)
+		return
+	}
+	text(w, b)
+}
+
+// autorun serves the entry to start, only while a session runs.
+func (s *Server) autorun(w http.ResponseWriter, r *http.Request) {
+	s.Store.Touch()
+	b, err := os.ReadFile(s.Autorun)
+	if _, active := s.Store.Current(); err != nil || !active || s.Autorun == "" {
 		http.NotFound(w, r)
 		return
 	}

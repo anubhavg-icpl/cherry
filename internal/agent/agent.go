@@ -43,7 +43,10 @@ type Config struct {
 	// OpenURL opens a URL run's URL as the owner of home (openurl.go); nil =
 	// this OS's browser launcher. Tests set it so no real browser starts.
 	OpenURL func(url, home string) error
-	Logf    func(string, ...any)
+	// StartSample starts an autorun sample as the owner of home
+	// (autorun.go); nil = the OS's startSample.
+	StartSample func(path, home string) error
+	Logf        func(string, ...any)
 
 	PollIdle, PollActive, TreeEvery, SniffEvery, FileEvery time.Duration
 }
@@ -125,9 +128,12 @@ func (a *Agent) currentSession(ctx context.Context) string {
 // fetch the new run's sample or URL and take fresh baselines.
 func (a *Agent) runSession(ctx context.Context, id string) string {
 	runURL, isURL := a.fetchRunURL(ctx)
+	var auto string
 	if !isURL {
 		if err := a.fetchSample(ctx); err != nil {
 			a.cfg.Logf("sample: %v", err) // keep monitoring: the script did too
+		} else {
+			auto = a.fetchAutorun(ctx)
 		}
 	}
 	cctx, stop := context.WithCancel(ctx)
@@ -139,6 +145,14 @@ func (a *Agent) runSession(ctx context.Context, id string) string {
 		select {
 		case <-primed:
 			a.openRunURL(runURL)
+		case <-ctx.Done():
+		}
+	} else if auto != "" {
+		// Same rule as the browser: after the baselines, or the sample's
+		// own process would be part of them and never reported.
+		select {
+		case <-primed:
+			a.startAutorun(auto)
 		case <-ctx.Done():
 		}
 	}

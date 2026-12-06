@@ -74,6 +74,7 @@ func (c Config) ScreenshotsDir(id string) string { return c.p("db", "sessions", 
 func (c Config) DropsDir(id string) string       { return c.p("db", "sessions", "drops", id) } // guest-uploaded files by SHA-256 (#18)
 func (c Config) PCAPDir(id string) string        { return c.p("db", "sessions", "pcap", id) }  // the run's packets, run.pcapng (#29)
 func (c Config) CurrentZip() string              { return c.p("db", "current.zip") }           // sample served to the guest at /download
+func (c Config) CurrentAutorun() string          { return c.p("db", "current.autorun") }       // entry the guest starts at GET /autorun; absent = none
 func (c Config) CurrentURL() string              { return c.p("db", "current.url") }           // URL run served at /url (#19); absent on file runs
 func (c Config) GeoDB() string                   { return c.p("db", "GeoLite2-Country.mmdb") }
 func (c Config) Countries() string               { return c.p("db", "countries.json") }

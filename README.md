@@ -94,7 +94,7 @@ These come from a real Debian 13 guest under QEMU/KVM, recorded by `just readme-
 
 The host is Linux. Cherry can drive guests in two ways:
 - **Local:** it manages KVM guests through libvirt, with snapshots and revert.
-- **Remote:** it serves guests that run elsewhere, such as cloud instances on their own subnet. Set `CHERRY_REMOTE_IFACE`, `CHERRY_REMOTE_NET` and `CHERRY_REMOTE_HOST_IP`. There is no revert in this mode, so each run needs a fresh guest. Each session is bound to one guest address.
+- **Remote:** it serves guests that run elsewhere, such as cloud instances on their own subnet. Set `CHERRY_REMOTE_IFACE`, `CHERRY_REMOTE_NET` and `CHERRY_REMOTE_HOST_IP`; the setup is in [docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md). There is no revert in this mode, so each run needs a fresh guest. Each session is bound to one guest address.
 
 ## Install
 

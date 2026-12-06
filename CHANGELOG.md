@@ -6,6 +6,10 @@ All notable changes to Cherry. The format follows
 ## [Unreleased]
 
 ### Added
+- docs/REMOTE-GUESTS.md: running Cherry with cloud guests (remote-guest
+  mode): the network layout and isolation rules the AWS lab used, the
+  host's settings and firewall, building Windows and Linux guest images,
+  and submitting runs.
 - A demo video in the README (docs/media/demo-windows.mp4): a real Remcos
   sample analysed on a Windows Server 2025 guest in the isolated AWS lab,
   recorded from the UI with dev/record. `-submit` starts the run from the

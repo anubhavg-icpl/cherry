@@ -62,6 +62,9 @@ Let your user talk to the system libvirt socket, then log in again:
 sudo usermod -aG libvirt "$USER"
 ```
 
+No KVM host, or guests in the cloud? Cherry can also serve guests that run
+elsewhere, one fresh instance per run: see [REMOTE-GUESTS.md](REMOTE-GUESTS.md).
+
 ## Build
 
 ```bash

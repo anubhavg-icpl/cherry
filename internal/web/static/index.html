@@ -258,6 +258,11 @@ ol.steps p { margin:0 0 10px; color:var(--mute); font-size:14px; }
           <span class="hint" id="net-hint">Offline: nothing leaves the VM network. Cherry answers every DNS lookup and HTTP(S) request itself and records it; other connections are blocked. Use it for live malware. Needs a VM created by this version of Cherry.</span>
         </div>
         <div class="field">
+          <label for="guest">Guest address (optional)</label>
+          <input type="text" id="guest" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="first guest to ask" aria-describedby="guest-hint">
+          <span class="hint" id="guest-hint">Only this guest can join the run; every other guest is refused. Empty: the first guest that asks gets it. For remote guests on a shared network.</span>
+        </div>
+        <div class="field">
           <label class="check"><input type="checkbox" id="autorun" checked aria-describedby="autorun-hint"> Start the sample automatically</label>
           <span class="hint" id="autorun-hint">Once the guest's baselines are taken, Cherry starts the file in the zip (the only one, or the only program) as the logged-in user, like a double-click. Untick to start it yourself.</span>
         </div>
@@ -625,6 +630,7 @@ action($("b-run"), "Starting…", async () => {
   fd.append("os", osv());      // os and duration must come before the file or URL: the server streams
   fd.append("duration", $("duration").value);
   fd.append("offline", $("net").value);
+  fd.append("guest", $("guest").value.trim());
   if (f) fd.append("autorun", $("autorun").checked ? "1" : "0");
   if (f) fd.append("sample", f); else fd.append("url", u);
   const r = await api("POST", "/api/run", fd);
@@ -811,6 +817,7 @@ function renderView(v) {
     else if (sm && sm.sha256) sid.textContent = (sm.name || "sample") + " · SHA-256 " + sm.sha256;
     if (sm && sm.offline) sid.textContent += " · offline (fake internet)";
     if (sm && sm.autorun) sid.textContent += " · started " + sm.autorun + " automatically";
+    if (v.guest) { sid.hidden = false; sid.textContent = (sm && (sm.sha256 || sm.url) ? sid.textContent + " · " : "") + "guest " + v.guest; }
     box.hidden = false;
   }
   $("act-hint").textContent = v.duration == null

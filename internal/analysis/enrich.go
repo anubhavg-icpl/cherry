@@ -282,6 +282,15 @@ func (e *Enricher) Build(events []session.Event, until int64) View {
 			v.Sample = ev.Data
 			continue
 		}
+		if ev.Type == "guest" { // host-written binding (session/guest.go): who ran it, not activity
+			var g session.GuestEvent
+			if json.Unmarshal(ev.Data, &g) == nil {
+				if a, err := netip.ParseAddr(g.IP); err == nil {
+					v.Guest = a.String()
+				}
+			}
+			continue
+		}
 		if ev.Type == "yara" || ev.Type == "ids" || ev.Type == "capa" { // host-written, handled above
 			continue
 		}

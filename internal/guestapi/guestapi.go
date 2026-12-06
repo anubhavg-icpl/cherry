@@ -14,6 +14,16 @@
 //	POST /api/drop         raw bytes of a file the guest saw appear (drop.go), guest path in
 //	                       X-Cherry-Path (path-escaped); stored by SHA-256, recorded as a "drop" event.
 //
+// ONE GUEST PER SESSION (session/guest.go, bind.go): the first guest address
+// to GET /currentsession, /download or /url while a session runs claims it
+// (or only the address the run named). Every other address gets "no" from
+// /currentsession and 409 from /download, /url, /autorun, /api/post and
+// /api/drop while that session runs; posts and drops before any claim are
+// 409 too. The address is r.RemoteAddr: nothing proxies the guest API (it
+// is served straight off the netguard listener in cmd/cherry), so it is the
+// guest's own. Never put a proxy in front without carrying the guest
+// address through, or every guest would look like one.
+//
 // Host IP: taken from the local address the guest connected to, i.e. the
 // bridge IP. That is the address the guest can reach, so no shared "srv_ip"
 // state has to be kept in sync with the VM manager (the Python's srv_ip went
@@ -50,6 +60,8 @@ type Server struct {
 	// reply. nil = none.
 	ScanDrop func(id, path, sha256 string)
 	Logf     func(string, ...any)
+
+	refusals refusals // bind.go
 }
 
 func (s *Server) Handler() http.Handler {
@@ -132,39 +144,59 @@ func (s *Server) ca(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(s.CACert)
 }
 
-func (s *Server) current(w http.ResponseWriter, _ *http.Request) {
-	s.Store.Touch()
-	if id, active := s.Store.Current(); active {
-		text(w, []byte(id))
+// current answers "no" to every guest but the session's own, so a second
+// guest never learns the session and its agent never starts collecting.
+func (s *Server) current(w http.ResponseWriter, r *http.Request) {
+	id, err := s.claim(r)
+	s.touch(err)
+	if err != nil {
+		text(w, []byte("no"))
 		return
 	}
-	text(w, []byte("no"))
+	text(w, []byte(id))
 }
 
 // runURL serves the URL only while a session runs: a guest polling between
 // runs must not reopen the last one.
 func (s *Server) runURL(w http.ResponseWriter, r *http.Request) {
-	s.Store.Touch()
-	b, err := os.ReadFile(s.RunURL)
-	if _, active := s.Store.Current(); err != nil || !active || s.RunURL == "" {
+	_, err := s.claim(r)
+	s.touch(err)
+	if errors.Is(err, session.ErrNotSessionGuest) {
+		http.Error(w, conflictText(err), http.StatusConflict)
+		return
+	}
+	b, rerr := os.ReadFile(s.RunURL)
+	if err != nil || rerr != nil || s.RunURL == "" {
 		http.NotFound(w, r)
 		return
 	}
 	text(w, b)
 }
 
-// autorun serves the entry to start, only while a session runs.
+// autorun serves the entry to start, only while a session runs and only to
+// its guest.
 func (s *Server) autorun(w http.ResponseWriter, r *http.Request) {
-	s.Store.Touch()
-	b, err := os.ReadFile(s.Autorun)
-	if _, active := s.Store.Current(); err != nil || !active || s.Autorun == "" {
+	_, err := s.sessionFor(r)
+	s.touch(err)
+	if errors.Is(err, session.ErrNotSessionGuest) {
+		http.Error(w, conflictText(err), http.StatusConflict)
+		return
+	}
+	b, rerr := os.ReadFile(s.Autorun)
+	if err != nil || rerr != nil || s.Autorun == "" {
 		http.NotFound(w, r)
 		return
 	}
 	text(w, b)
 }
 
+// download claims a running session like /currentsession. Outside a
+// session it serves the zip as it always has.
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.claim(r); errors.Is(err, session.ErrNotSessionGuest) {
+		http.Error(w, conflictText(err), http.StatusConflict)
+		return
+	}
 	f, err := os.Open(s.SampleZip)
 	if errors.Is(err, os.ErrNotExist) {
 		http.NotFound(w, r)
@@ -188,10 +220,19 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 // forge agent posts; once the analyst stops a run its record must not change
 // (the proxy drops traffic outside a session for the same reason). Posts
 // still count as keepalives. 409 tells a real agent the session is over.
+//
+// Only the session's guest may post (bind.go); "guest" is the host's own
+// record of who that is and is never accepted from a guest.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
-	s.Store.Touch()
-	if _, active := s.Store.Current(); !active {
-		http.Error(w, "no active session", http.StatusConflict)
+	_, err := s.sessionFor(r)
+	s.touch(err)
+	if err != nil {
+		http.Error(w, conflictText(err), http.StatusConflict)
+		return
+	}
+	typ := r.PathValue("typ")
+	if typ == "guest" {
+		http.Error(w, "event type reserved for the host", http.StatusBadRequest)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPost))
@@ -199,11 +240,14 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if _, err := s.Store.Append(r.PathValue("typ"), body); err != nil {
+	switch _, err := s.Store.AppendFrom(guestAddr(r), typ, body); {
+	case errors.Is(err, session.ErrNoActiveSession), errors.Is(err, session.ErrNotSessionGuest):
+		http.Error(w, conflictText(err), http.StatusConflict) // the session ended while the body arrived
+	case err != nil:
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	default:
+		text(w, []byte("Data received"))
 	}
-	text(w, []byte("Data received"))
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {

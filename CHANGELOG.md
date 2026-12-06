@@ -185,6 +185,20 @@ All notable changes to Cherry. The format follows
   test (`just e2e`); CI on every push.
 
 ### Fixed
+- One guest per session. With remote guests on a shared subnet (AWS lab),
+  any other guest that polled during a run (an image-build instance, a
+  stale guest, another analyst's VM) was handed the session and its
+  events were mixed into the report. Now the first guest address to ask
+  for the session claims it (or only the address named in the Run form's
+  new optional "Guest address"), and the claim is recorded as a host
+  "guest" event that the report shows. Other addresses get "no" and 409
+  from the guest API, and their HTTP(S) and DNS are still relayed but not
+  recorded. Posts and drops before any guest has claimed the run are
+  refused too, so an agent still reporting the previous run no longer
+  writes into the next one. Proxy and DNS traffic from before the claim
+  (the agent polls every few seconds) is no longer recorded. The PCAP
+  keeps only the named guest; a run without a named guest still captures
+  the whole guest-facing NIC in remote mode.
 - HTTP(S) to a host with an unreachable address (a CDN edge blackholed on
   this uplink) failed in the guest with 502 Bad Gateway: the redirect had
   already accepted the guest's connection, so its client never tried the

@@ -110,8 +110,11 @@ func run(root string) error {
 		_, err := store.Append(typ, data)
 		return err
 	}
+	// One guest per session (session/guest.go): only the session's guest's
+	// traffic is recorded; others on a shared guest network are relayed only.
 	proxy := capture.NewProxy(ca, record)
-	dns := &capture.DNSProxy{Upstream: capture.GuestResolver(machines.GuestNets), Sink: record, Logf: log.Printf}
+	proxy.Records = store.Records
+	dns := &capture.DNSProxy{Upstream: capture.GuestResolver(machines.GuestNets), Sink: record, Records: store.Records, Logf: log.Printf}
 	fwCheck := func() error {
 		return firewall.Check(firewall.StampPath, firewall.Config{Bridge: guestBridge(machines),
 			GuestPort: config.GuestPort, ProxyPort: config.ProxyPort, DNSPort: config.DNSPort})
@@ -129,14 +132,17 @@ func run(root string) error {
 			if err != nil {
 				return fmt.Errorf("VM interface: %w", err)
 			}
-			return pcap.Recorder{Exe: exe, Iface: iface, GuestPort: config.GuestPort, HostIPs: machines.GuestNets}.Record(ctx, path)
+			// Guest: a run that named its guest captures only it (the remote
+			// NIC is shared); see the pcap package for the unnamed case.
+			return pcap.Recorder{Exe: exe, Iface: iface, GuestPort: config.GuestPort, HostIPs: machines.GuestNets,
+				Guest: store.ExpectedGuest()}.Record(ctx, path)
 		}
 	}
 	ui := web.New(web.Deps{
 		Cfg: cfg, Store: store, VM: machines, Builder: enricher,
 		AI: ai.New(cfg.LLMURL, cfg.Model), InstallCommand: vm.InstallCommand, Logf: log.Printf,
 		Firewall: fwCheck, VNCAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.VNCPort)),
-		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store), ScanFile: scan,
+		PCAP: recordPCAP, AfterPCAP: idsPass(cfg, store), ScanFile: scan, GuestNets: machines.GuestNets,
 	})
 	defer ui.Close()
 	// Offline runs (#34): the proxy and DNS recorder answer the guest themselves

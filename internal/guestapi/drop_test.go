@@ -37,7 +37,7 @@ func TestDropIsStoredByHostHashAndRecorded(t *testing.T) {
 	if c := postDrop(t, ts.URL, `C:\x.exe`, []byte("MZ")); c != http.StatusConflict {
 		t.Fatalf("drop outside a session: %d", c)
 	}
-	id, _ := st.Start()
+	id := startClaimed(t, ts, st)
 	evil := `..\..\..\Windows\System32\evil.dll`
 	for _, p := range []string{evil, `C:\copy.dll`} {
 		if c := postDrop(t, ts.URL, p, []byte("MZ dropped")); c != 200 {
@@ -50,7 +50,7 @@ func TestDropIsStoredByHostHashAndRecorded(t *testing.T) {
 	}
 	evs, _ := st.Load(id)
 	var got []DropEvent
-	for _, e := range evs {
+	for _, e := range fromGuest(evs) {
 		var d DropEvent
 		json.Unmarshal(e.Data, &d)
 		got = append(got, d)
@@ -64,7 +64,7 @@ func TestDropIsStoredByHostHashAndRecorded(t *testing.T) {
 // kept; the per-session file quota stops a disk-filling loop.
 func TestDropQuotasBoundWhatTheGuestCanStore(t *testing.T) {
 	ts, st, dir := newServer(t)
-	id, _ := st.Start()
+	id := startClaimed(t, ts, st)
 	if c := postDrop(t, ts.URL, "/big", bytes.Repeat([]byte("A"), MaxDrop+1)); c != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized: %d", c)
 	}
@@ -103,7 +103,7 @@ func TestEachNewDropIsScannedOnce(t *testing.T) {
 		}}
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
-	st.Start()
+	startClaimed(t, ts, st)
 	for _, p := range []string{"/tmp/a", "/tmp/copy-of-a"} {
 		postDrop(t, ts.URL, p, []byte("ELF payload"))
 	}

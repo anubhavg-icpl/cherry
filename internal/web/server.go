@@ -82,6 +82,10 @@ type Deps struct {
 	// in session id's drops (samplefiles.go), and records what it finds
 	// there: the same hook as guestapi.Server.ScanDrop. nil = not scanned.
 	ScanFile func(id, path, sha256 string)
+	// GuestNets are the guest networks (host address + length, as
+	// vm.Manager.GuestNets); a run's optional "guest" must be inside one.
+	// nil = a run cannot name its guest.
+	GuestNets func() []netip.Prefix
 }
 
 // Server implements http.Handler.

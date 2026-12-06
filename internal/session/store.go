@@ -12,8 +12,9 @@
 //
 // Labels live beside the log in <uuid>.meta.json (meta.go).
 //
-// Invariant: Store is the ONLY writer of session files. Every guest POST and
-// every MITM capture goes through Append, which writes only to the active
+// Invariant: Store is the ONLY writer of session files. Every guest POST
+// goes through AppendFrom (only the guest bound to the session, guest.go)
+// and every MITM/DNS capture through Append; both write only to the active
 // session. AppendTo is for the HOST's own post-run analysis (#30: IDS alerts
 // over the finished PCAP) and is never reachable from guest input.
 package session
@@ -24,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,6 +62,9 @@ type Store struct {
 	current  string
 	active   bool
 	lastSeen time.Time
+	// One guest per session (guest.go): expect is the address the run was
+	// started for (zero = first claimer), guest the one bound to it.
+	expect, guest netip.Addr
 }
 
 func NewStore(dir string) *Store { return &Store{dir: dir, now: time.Now} }
@@ -73,6 +78,7 @@ func (s *Store) Start() (string, error) {
 	defer s.mu.Unlock()
 	s.current = uuid.NewString()
 	s.active = true
+	s.expect, s.guest = netip.Addr{}, netip.Addr{} // a new session has no guest yet
 	return s.current, nil
 }
 
@@ -80,6 +86,7 @@ func (s *Store) Start() (string, error) {
 func (s *Store) Stop() {
 	s.mu.Lock()
 	s.active = false
+	s.expect, s.guest = netip.Addr{}, netip.Addr{} // the binding ends with the session
 	s.mu.Unlock()
 }
 
@@ -106,15 +113,28 @@ func (s *Store) LastSeen() time.Time {
 
 // Append writes one event to the current session. typ must be a bare word;
 // data must be valid JSON.
+// Host-side recorders use it; guest input goes through AppendFrom (guest.go).
 func (s *Store) Append(typ string, data []byte) (Event, error) {
-	if typ == "" || strings.ContainsAny(typ, "/\\?#. ") {
-		return Event{}, fmt.Errorf("session: bad event type %q", typ)
-	}
-	if !json.Valid(data) {
-		return Event{}, errors.New("session: event data is not valid JSON")
+	if err := checkEvent(typ, data); err != nil {
+		return Event{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.appendLocked(typ, data)
+}
+
+func checkEvent(typ string, data []byte) error {
+	if typ == "" || strings.ContainsAny(typ, "/\\?#. ") {
+		return fmt.Errorf("session: bad event type %q", typ)
+	}
+	if !json.Valid(data) {
+		return errors.New("session: event data is not valid JSON")
+	}
+	return nil
+}
+
+// appendLocked writes to the current session; caller holds s.mu.
+func (s *Store) appendLocked(typ string, data []byte) (Event, error) {
 	if s.current == "" {
 		return Event{}, ErrNoSession
 	}

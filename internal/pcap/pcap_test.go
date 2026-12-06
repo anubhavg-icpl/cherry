@@ -14,13 +14,26 @@ import (
 )
 
 func TestFilterLeavesOutOnlyAgentTraffic(t *testing.T) {
-	if f := Filter(nil, 8000); f != "" {
+	if f := Filter(nil, 8000, netip.Addr{}); f != "" {
 		t.Errorf("no hosts: %q", f)
 	}
-	got := Filter([]netip.Prefix{netip.MustParsePrefix("192.168.222.1/24"), netip.MustParsePrefix("192.168.223.1/24")}, 8000)
+	got := Filter([]netip.Prefix{netip.MustParsePrefix("192.168.222.1/24"), netip.MustParsePrefix("192.168.223.1/24")}, 8000, netip.Addr{})
 	want := "not ((tcp port 8000 and host 192.168.222.1) or (tcp port 8000 and host 192.168.223.1))"
 	if got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// Remote mode: the capture interface is the shared guest NIC, so a run
+// that names its guest must not record the other guests on it.
+func TestSecondGuestIsLeftOutOfANamedGuestsCapture(t *testing.T) {
+	got := Filter([]netip.Prefix{netip.MustParsePrefix("10.77.2.1/24")}, 8000, netip.MustParseAddr("10.77.2.10"))
+	want := "host 10.77.2.10 and not ((tcp port 8000 and host 10.77.2.1))"
+	if got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if got := Filter(nil, 8000, netip.MustParseAddr("10.77.2.10")); got != "host 10.77.2.10" {
+		t.Errorf("guest only: %q", got)
 	}
 }
 

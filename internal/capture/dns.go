@@ -18,6 +18,9 @@
 //     answered with the host's own address on the guest's network (where the
 //     firewall's redirects and the VM's filter lead anyway), anything else
 //     with an empty success; the event is recorded the same way.
+//   - One guest per session (session/guest.go): when Records is set, a
+//     query is recorded only if its client is the running session's guest;
+//     every guest is still answered.
 //   - When the resolver does not answer, the guest gets SERVFAIL rather than
 //     silence, so it does not wait out its own long timeout.
 package capture
@@ -61,6 +64,9 @@ type DNSProxy struct {
 	// Offline, when it reports true, makes the recorder answer every query
 	// itself (sinkhole) instead of asking Upstream (#34). nil = never.
 	Offline func() bool
+	// Records reports whether a client's queries belong in the running
+	// session (session.Store.Records). nil = every client's.
+	Records func(client netip.Addr) bool
 }
 
 func (d *DNSProxy) timeout() time.Duration {
@@ -187,7 +193,7 @@ func (d *DNSProxy) exchange(client netip.Addr, upstream string, q []byte, proto 
 			ev.Rcode = "Unparsable"
 		}
 	}
-	if d.Sink != nil {
+	if d.Sink != nil && (d.Records == nil || d.Records(client)) {
 		if b, err := json.Marshal(ev); err == nil {
 			if err := d.Sink("dns", b); err != nil {
 				d.logf("dns: record: %v", err)

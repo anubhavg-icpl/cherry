@@ -8,6 +8,8 @@
 // new cloud instance per sample); isolating it (no route but to the host)
 // is the infrastructure's job, and the capture firewall is applied with
 // `cherry firewall -bridge $CHERRY_REMOTE_IFACE -net $CHERRY_REMOTE_NET`.
+// Other guests may share the subnet: each session is bound to one guest
+// address (session/guest.go), the first to poll or the one the run names.
 package main
 
 import (

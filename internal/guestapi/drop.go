@@ -29,6 +29,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/anubhavg-icpl/cherry/internal/session"
 )
 
 const (
@@ -104,10 +106,13 @@ func StoreDrop(dir string, r io.Reader) (Stored, error) {
 }
 
 func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
-	s.Store.Touch()
-	id, active := s.Store.Current()
-	if !active || s.DropsDir == nil {
-		http.Error(w, "no active session", http.StatusConflict)
+	id, err := s.sessionFor(r) // only the session's guest (bind.go)
+	s.touch(err)
+	if err != nil || s.DropsDir == nil {
+		if err == nil {
+			err = session.ErrNoActiveSession
+		}
+		http.Error(w, conflictText(err), http.StatusConflict)
 		return
 	}
 	raw := r.Header.Get("X-Cherry-Path")
@@ -134,7 +139,11 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _ := json.Marshal(DropEvent{SHA256: st.SHA256, Size: st.Size, Path: guestPath})
-	if _, err := s.Store.Append("drop", b); err != nil {
+	switch _, err := s.Store.AppendFrom(guestAddr(r), "drop", b); {
+	case errors.Is(err, session.ErrNoActiveSession), errors.Is(err, session.ErrNotSessionGuest):
+		http.Error(w, conflictText(err), http.StatusConflict) // session ended during the upload
+		return
+	case err != nil:
 		s.fail(w, err)
 		return
 	}

@@ -140,4 +140,13 @@ func TestScreenTabDrivesARealQEMU(t *testing.T) {
 	if s := status(); s != "Connected: QEMU (cherry-e2e)" {
 		t.Fatalf("connection lost: %q", s)
 	}
+	// #45: the page lists zlib first and QEMU takes the first encoding it
+	// supports, so what drew the BIOS and the boot menu above was QEMU's own
+	// zlib encoder (ui/vnc-enc-zlib.c, whole-screen rectangles on one stream
+	// per connection), not an encoder written for this repo's tests.
+	stats, _ := chromedp.Run(bctx, chromedp.Evaluate[string](`JSON.stringify(vnc.stats)`))
+	t.Logf("rectangles QEMU sent the page: %s", stats)
+	if zok, _ := chromedp.Run(bctx, chromedp.Evaluate[bool](`vnc.zok && vnc.stats.zlib > 0`)); !zok {
+		t.Errorf("the page painted %s: QEMU did not answer in zlib, which the page offered first", stats)
+	}
 }

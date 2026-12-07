@@ -12,6 +12,12 @@
 // the dialer's address seam checks that only the session's bound guest on
 // the screen port is ever dialled).
 //
+// The page offers zlib first, so the frames between the real screen server and
+// the real page travel as zlib rectangles on one stream (#45): the test checks
+// that the page negotiated it, drew every pixel of the first frame, and then
+// drew a change that arrived as a second rectangle on the same stream.
+// screen_zlib_test.go has the page against scripted and hostile servers.
+//
 // Skipped when no Chromium/Chrome is installed. CHERRY_E2E_ARTIFACTS=<dir>
 // keeps a screenshot of the tab: with no screen to show, and with one.
 package e2e
@@ -30,6 +36,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,21 +55,48 @@ import (
 	"github.com/anubhavg-icpl/cherry/internal/web"
 )
 
-// fakeDesktop is the guest's display and input: a 64x48 desktop that is red
-// except pixel (1,0), which is green, and a log of what was injected.
+// fakeDesktop is the guest's display and input: a 64x48 desktop whose top row
+// is red except pixel (1,0), which is green, and whose other rows are the
+// gradient of gradient() (every byte different, so the zlib stream carries
+// something a decoder can get wrong), plus a log of what was injected.
+// mark() paints pixel (10,10) blue: a change after the first frame.
 type fakeDesktop struct {
 	mu     sync.Mutex
 	events []string
+	marked atomic.Bool
 }
+
+func (d *fakeDesktop) mark() { d.marked.Store(true) }
 
 func (d *fakeDesktop) Capture([]byte) (rfb.Frame, error) {
 	const w, h = 64, 48
-	pix := make([]byte, 4*w*h)
-	for i := 0; i < w*h; i++ {
-		pix[4*i+2] = 255 // R of B, G, R, X
+	pix := gradient(w, h)
+	for x := 0; x < w; x++ {
+		o := 4 * x
+		pix[o], pix[o+1], pix[o+2] = 0, 0, 255 // B, G, R, X: red
 	}
 	pix[4], pix[5], pix[6] = 0, 255, 0
+	if d.marked.Load() {
+		o := 4 * (10*w + 10)
+		pix[o], pix[o+1], pix[o+2] = 255, 0, 0
+	}
 	return rfb.Frame{W: w, H: h, Pix: pix}, nil
+}
+
+// deskIs is a JS expression that is "ok" when the Screen canvas shows
+// fakeDesktop's frame, with the blue mark or without it, and otherwise names
+// the first wrong pixel.
+func deskIs(marked bool) string {
+	return fmt.Sprintf(`(() => { const c = document.getElementById("vnc");
+		if (c.width !== 64 || c.height !== 48) return "the canvas is " + c.width + "x" + c.height;
+		const d = c.getContext("2d").getImageData(0, 0, 64, 48).data;
+		for (let y = 0; y < 48; y++) for (let x = 0; x < 64; x++) {
+			let want = y === 0 ? (x === 1 ? [0, 255, 0] : [255, 0, 0]) : [(x + y) & 255, (5 * y) & 255, (3 * x) & 255];
+			if (%t && x === 10 && y === 10) want = [0, 0, 255];
+			const o = 4 * (y * 64 + x);
+			if (d[o] !== want[0] || d[o + 1] !== want[1] || d[o + 2] !== want[2] || d[o + 3] !== 255) return "pixel " + x + "," + y + " is " + Array.from(d.slice(o, o + 4)) + ", want " + want;
+		}
+		return "ok"; })()`, marked)
 }
 
 func (d *fakeDesktop) Pointer(x, y int, b uint8) {
@@ -244,12 +278,27 @@ func TestRemoteGuestScreenTabAndReplayScreenshots(t *testing.T) {
 	// The page connects again (the Connect button), now to a real screen.
 	if err := chromedp.Do(bctx, chromedp.Click(chromedp.ID("vnc-connect")),
 		waitJS(`document.getElementById("vnc-status").textContent.startsWith("Connected: ") && document.getElementById("vnc-why").hidden && !document.getElementById("vnc").hidden`),
-		waitJS(`(() => { const d = document.getElementById("vnc").getContext("2d").getImageData(0, 0, 2, 1).data;
-			return d[0] === 255 && d[1] === 0 && d[4] === 0 && d[5] === 255; })()`),
+		waitJS(deskIs(false)+` === "ok"`),
 	); err != nil {
 		t.Fatalf("Screen tab with a guest: %v (status %q, why %q)", err, text("vnc-status"), text("vnc-why"))
 	}
 	shot("remote-screen-2-connected")
+
+	// #45: the page offered zlib first and the guest's screen server took it, so
+	// every rectangle that drew the desktop above was zlib. A change after the
+	// first frame then arrives as a second rectangle on the same zlib stream:
+	// a stream that restarted, or a page that did not keep its inflater across
+	// rectangles, fails here and not on the first frame.
+	zlibOnly := `vnc.zok === true && vnc.stats.zlib > 0 && vnc.stats.raw === 0`
+	if ok, _ := chromedp.Run(bctx, chromedp.Evaluate[bool](zlibOnly)); !ok {
+		stats, _ := chromedp.Run(bctx, chromedp.Evaluate[string](`vnc.zok + " " + JSON.stringify(vnc.stats)`))
+		t.Errorf("the page offered zlib and painted: %s; want zlib offered and only zlib rectangles", stats)
+	}
+	desk.mark()
+	if err := chromedp.Do(bctx, waitJS(deskIs(true)+` === "ok"`), waitJS(`vnc.stats.zlib >= 2 && vnc.stats.raw === 0`)); err != nil {
+		stats, _ := chromedp.Run(bctx, chromedp.Evaluate[string](`JSON.stringify(vnc.stats)`))
+		t.Fatalf("a change after the first frame did not reach the canvas: %v (stats %s)", err, stats)
+	}
 	pw := ""
 	if sc, ok := store.Screen(); ok {
 		pw = sc.Password.Reveal()

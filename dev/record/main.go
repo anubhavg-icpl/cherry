@@ -19,6 +19,14 @@
 // -submit <shell command> starts the run instead of uploading -sample from
 // this machine, for live malware that must stay in the lab.
 //
+// -screen N shows the guest's live desktop (the Screen tab) right after the
+// run starts: N seconds time-lapsed (-speed) while the first frame arrives,
+// then -type has the "analyst" click the middle of the desktop and type
+// that text, in real time: the interactive part of an interactive sandbox.
+// The first frame is raw pixels (about 1.9 MB at 800x600), so over a slow
+// link to a cloud lab it takes tens of seconds; later updates are small. Clicks and keys go through the page's own canvas
+// handlers (CDP input events), the same path as a real analyst's.
+//
 //	go run ./dev/record -url http://127.0.0.1:8190 -sample s.zip -os win11 \
 //	  -net 1 -duration 120 -guest 10.77.2.20 -out docs/media/demo.mp4
 package main
@@ -53,6 +61,8 @@ func main() {
 	speed := flag.Int("speed", 5, "time-lapse factor while the run is in progress")
 	browser := flag.String("browser", "chromium", "Chromium or Chrome binary")
 	submit := flag.String("submit", "", "shell command that starts the run instead of uploading -sample from this machine")
+	screen := flag.Int("screen", 0, "seconds to show the guest's live desktop after the run starts (0: skip)")
+	typeText := flag.String("type", "", "with -screen: text the analyst types into the desktop")
 	flag.Parse()
 	if (*sample == "") == (*submit == "") {
 		log.Fatal("give -sample or -submit")
@@ -168,10 +178,37 @@ func main() {
 	}
 	wait(3 * time.Second)
 
+	// the run's end is fixed by its start, whatever the screen segment takes
+	end := time.Now().Add(time.Duration(*duration)*time.Second + 20*time.Second)
+	if *screen > 0 {
+		caption("The guest's live desktop, in the browser: watch the sample run")
+		// the agent reports its screen server a few seconds after the run
+		// starts; the tab connects once, on opening
+		wait(8 * time.Second)
+		do("screen", tab("screen"))
+		lapse.Store(int64(*speed))
+		caption(fmt.Sprintf("The guest's live desktop, in the browser (%d× speed)", *speed))
+		wait(time.Duration(*screen) * time.Second)
+		lapse.Store(1)
+		if *typeText != "" {
+			caption("Interactive: the analyst clicks into the guest and types")
+			if c, err := chromedp.Run(bctx, chromedp.Evaluate[[]float64](`(() => { const r = document.getElementById("vnc").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)); err == nil && len(c) == 2 {
+				do("click desktop", chromedp.MouseClickXY(c[0], c[1]))
+				wait(time.Second)
+				// one key at a time, at typing speed, so the guest's echo is visible
+				for _, r := range *typeText {
+					do("type", chromedp.KeyEvent(string(r)))
+					wait(120 * time.Millisecond)
+				}
+			} else {
+				log.Printf("desktop position: %v", err)
+			}
+		}
+		wait(12 * time.Second)
+	}
 	caption(fmt.Sprintf("3. Activity fills in live as the guest agent reports (%d× speed)", *speed))
 	do("activity", tab("activity"))
 	lapse.Store(int64(*speed))
-	end := time.Now().Add(time.Duration(*duration)*time.Second + 20*time.Second)
 	for y := 0; time.Now().Before(end); y = (y + 450) % 1800 {
 		scroll(y)
 		wait(6 * time.Second)

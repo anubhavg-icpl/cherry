@@ -5,6 +5,8 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 - Screen tab and replay screenshots for remote (cloud) guests (#40, #44).
   A remote guest serves its own screen and the host connects to it on
@@ -21,13 +23,14 @@ All notable changes to Cherry. The format follows
   user's desktop session by the agent, with its process hidden from the
   run's reports, restarted with a new password if it exits. The installer
   adds a Windows Firewall rule admitting only the Cherry host to port
-  5900. Not yet run on a real Windows guest.
+  5900. Verified on Windows Server 2025 in the AWS lab (see
+  docs/REMOTE-GUESTS.md for what was and was not tried).
 - `cherry-agent install|run -screen-password-file <path>` (any OS): for an
   image that runs its own VNC server (a Linux desktop); the agent reports
   the first line of that file as the screen password. docs/REMOTE-GUESTS.md
   has the port rule (host to guest, TCP 5900 only), the Windows notes and
-  limits, a Linux desktop image recipe (x11vnc, unverified as a whole
-  image) and a table of what the tab says when there is no screen.
+  limits, a Linux desktop image recipe (x11vnc, built and
+  booted in the AWS lab from Ubuntu 24.04) and a table of what the tab says when there is no screen.
 - The simulated user now stands still while the analyst drives the screen:
   typing and a click without a move count as the analyst too (before, only
   a cursor jump did), for 20 seconds after the last sign, and it clicks no
@@ -77,6 +80,15 @@ All notable changes to Cherry. The format follows
   No MPRESS file was available, so MPRESS stays untested (#42).
 
 ### Fixed
+- The Linux desktop image recipe (docs/REMOTE-GUESTS.md): `-listen <ip>`
+  alone left x11vnc listening on IPv6 on every interface (`[::]:5900`),
+  seen when the image was built in the lab. The launcher now passes
+  `-no6 -listenv6 ::1`, so the server listens only on the guest's address
+  (and IPv6 loopback).
+- docs/REMOTE-GUESTS.md: the host's Cherry directory must not be mode 700
+  for another user, or `dumpcap` (capture capabilities only, even as root)
+  cannot write the run's PCAP; the lab hit this with files unpacked as
+  `ec2-user`.
 - A UPX-packed 64-bit PE was not flagged by its "UPX!" header unless its
   section names still said UPX: UPX writes the header five bytes past the
   end of the PE headers there, and the search stopped at the headers' end.
@@ -88,8 +100,17 @@ All notable changes to Cherry. The format follows
   packed file, and the PE parser refused the whole file (#42).
 
 ### Changed
-- The README's "Known limitations" entry for cloud guests now describes
-  what exists and that it is unverified on a real cloud guest.
+- `dev/record -screen N -type TEXT`: the recorder shows the guest's live
+  desktop (time-lapsed while the first frame arrives) and has the analyst
+  click into it and type, through the page's own input handlers.
+- The README's "Known limitations" entry for cloud guests now says what
+  the lab verified and what it did not, and that the first raw frame is
+  slow over a slow link (#45).
+- The README demo video is replaced: a fresh Windows Server 2025 cloud
+  guest in the AWS lab, the live desktop in the Screen tab with the
+  analyst typing into it, a harmless sample that imitates malware, then
+  the verdict, tree, ATT&CK and IOCs. Screen tab screenshots of that guest
+  and of the Linux desktop image are added to the gallery.
 
 ## [0.2.0] - 2026-12-07
 

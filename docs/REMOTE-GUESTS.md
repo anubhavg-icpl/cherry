@@ -13,7 +13,7 @@ Use remote-guest mode when:
 |---|---|---|
 | Who starts and discards guests | Cherry (revert to snapshot) | your infrastructure: **one fresh guest per run** |
 | Guest isolation | `cherry firewall` on the libvirt bridge | **your network rules** (security groups), plus `cherry firewall` on the host's guest-side NIC |
-| Screen tab and screenshots | yes, through the hypervisor | yes, **if the guest serves its own screen** (the Windows agent installed with `-screen`, or a Linux desktop image running a VNC server; see [The screen](#the-screen-of-a-remote-guest)). Without one the tab says why there is no screen |
+| Screen tab and screenshots | yes, through the hypervisor | yes (verified on AWS), **if the guest serves its own screen** (the Windows agent installed with `-screen`, or a Linux desktop image running a VNC server; see [The screen](#the-screen-of-a-remote-guest)). Without one the tab says why there is no screen |
 | Which guest gets a run | the one VM | each session is bound to one guest address: the one the run names (the **Guest address** field, or `guest=` on the API) or else the first to ask |
 
 Everything else is the same:
@@ -72,6 +72,8 @@ Cherry's host binary runs on Linux. The AWS lab used Amazon Linux 2023 on a t3.l
    ```
 
    At startup Cherry logs `remote guests on ens6 (10.77.2.0/24), host 10.77.2.10: no VMs are managed`.
+
+   Keep `/opt/cherry` owned by the user Cherry runs as (root in this unit) and not mode 700 for another user: the packet capture is Wireshark's `dumpcap`, which has only its capture capabilities, so even as root it cannot pass a directory it has no permission for. The lab first unpacked the files owned by `ec2-user` (mode 700), and every capture failed with `could not be opened: Permission denied`.
 
 3. The UI listens on 127.0.0.1:5006 only. Reach it through an SSH tunnel:
 
@@ -133,13 +135,13 @@ What does not work, because of how Windows treats input and capture:
 - the UAC prompt, the lock screen and Ctrl+Alt+Del live on the secure desktop: the screen is not captured there and the Screen tab's Ctrl+Alt+Del button cannot send it. To click through UAC prompts, disable "User Account Control: Switch to the secure desktop when prompting for elevation" in the image;
 - a second monitor (the primary one is served), the clipboard, audio and file transfer.
 
-Status: the screen protocol, the host side, the agent's supervision and the key and button translation are covered by tests on Linux. The Windows calls themselves (GDI capture, SendInput, starting the server in the console session, the firewall rule) compile and vet for windows/amd64, 386 and arm64 but have **not been run on a Windows guest**. Expect to find problems on the first one.
+Status: the screen protocol, the host side, the agent's supervision and the key and button translation are covered by tests on Linux. The Windows calls themselves (GDI capture, SendInput, starting the server in the console session, the firewall rule) compile and vet for windows/amd64, 386 and arm64, and were run on Windows Server 2025 in the AWS lab: the server started in the console session, listened on the guest's address only, behind a firewall rule for the host only; the Screen tab showed the live desktop, mouse and keys (shifted ones too) reached Notepad, the host saved replay screenshots, the server stopped with the run, and after a reboot the host used the new password. Not tried there: UAC prompts, the lock screen, a resolution change. The frames are raw pixels (1.9 MB for 800×600), so over a slow link the first one takes a while ([#45](https://github.com/anubhavg-icpl/cherry/issues/45)).
 
 ### A Linux desktop image
 
 The Linux agent has no screen server of its own. For a Screen tab, build the image with a desktop session for the user the agent is installed for (it starts samples on `DISPLAY=:0` as the owner of `-home`) and a VNC server on that display. Cherry's host speaks to any server with RFB 3.7 or 3.8 and VNC Authentication; the recipe uses x11vnc, which needs an X11 session (not Wayland). The agent only reports the server's password, which it reads from a file.
 
-Status: the pieces were checked (x11vnc 0.9.17 serving a framebuffer file with `-passwdfile`, grabbed by Cherry's host code in `TestHostGrabsAScreenshotFromARealX11vnc`; the script below against a stub `x11vnc`; the unit with `systemd-analyze verify`), but the image as a whole **has not been built in the lab**. Package names are Debian and Ubuntu's.
+Status: the pieces were checked (x11vnc 0.9.17 serving a framebuffer file with `-passwdfile`, grabbed by Cherry's host code in `TestHostGrabsAScreenshotFromARealX11vnc`; the script below against a stub `x11vnc`; the unit with `systemd-analyze verify`), and the image was then built and booted in the AWS lab from Ubuntu 24.04 (xfce4 4.18, lightdm 1.30.0, x11vnc 0.9.16): the session logs in at boot and x11vnc listens only on the guest's address (and IPv6 loopback). Package names are Debian and Ubuntu's.
 
 1. Install a light desktop and the server, and have the user logged in at boot:
 
@@ -167,8 +169,11 @@ Status: the pieces were checked (x11vnc 0.9.17 serving a framebuffer file with `
    fi
    ip=$(ip -4 -o route get "$host" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
    [ -n "$ip" ] || { echo "no address towards $host" >&2; exit 1; }
+   # -listen alone still leaves an IPv6 listener on every interface ([::]:5900):
+   # Ubuntu's x11vnc is built with IPv6 on (-no6 turns that off) and its
+   # LibVNCServer opens its own IPv6 socket, which only -listenv6 can pin.
    exec x11vnc -display :0 -auth "$HOME/.Xauthority" -forever -shared -noxdamage \
-   	-rfbport 5900 -listen "$ip" -passwdfile "$pwfile"
+   	-rfbport 5900 -listen "$ip" -no6 -listenv6 ::1 -passwdfile "$pwfile"
    ```
 
 3. `/etc/systemd/system/cherry-vnc.service`, then `sudo systemctl enable cherry-vnc`:

@@ -6,15 +6,15 @@ Cherry is a self-hosted interactive malware sandbox in the style of ANY.RUN. One
 
 ## Demo: a Windows analysis, end to end
 
-[![Cherry analysing Remcos on Windows Server 2025, at 2x speed: click for the full video](docs/media/demo-preview.gif)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@ed003a3/docs/media/demo-windows.mp4)
+[![Cherry on a Windows Server 2025 cloud guest: the live desktop in the browser, the analyst typing into it, then the verdict. 2x speed; click for the full video](docs/media/demo-preview.gif)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@df7ab5f/docs/media/demo-windows.mp4)
 
-**[▶ Play the full video (1:28, MP4)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@ed003a3/docs/media/demo-windows.mp4)**. The preview above runs at 2× speed. The video file is also in the repo, at [docs/media/demo-windows.mp4](docs/media/demo-windows.mp4).
+**[▶ Play the full video (2:23, MP4)](https://cdn.jsdelivr.net/gh/anubhavg-icpl/cherry@df7ab5f/docs/media/demo-windows.mp4)**. The preview above runs at 2× speed. The video file is also in the repo, at [docs/media/demo-windows.mp4](docs/media/demo-windows.mp4).
 
-The video shows a real Remcos RAT sample analysed on a Windows Server 2025 guest in the isolated AWS lab, offline with fake internet. It was recorded from Cherry's UI with `go run ./dev/record`, and the waiting part is sped up 5×.
-- **The run:** choose the guest and network, submit, then watch the cards arrive live.
-- **The verdict:** malicious, from a Defender exclusion made through PowerShell, a packed `.text` section and YARA naming the **Remcos** family in the sample's memory dumps.
+The video was recorded from Cherry's UI with `go run ./dev/record`, on a fresh Windows Server 2025 guest in the isolated AWS lab, offline with fake internet. The sample is **harmless**: a `.cmd` file that imitates what malware does, so there is something to see. It opens Notepad, adds a Run-key autostart, tries a Defender exclusion through PowerShell, copies itself into AppData and calls a made-up update server. The waiting parts are sped up 5×.
+- **The live desktop:** the Screen tab shows the guest's own screen in the browser. The analyst clicks into it and types into the Notepad the sample opened.
+- **The verdict:** malicious, with the techniques that produced it: T1685 (the Defender exclusion), T1547.001 (the Run key), T1105 (the download), T1059.001 and T1059.003 (PowerShell and cmd).
 - **Then:** the process tree, ATT&CK, the IOCs and the card details.
-- **One difference from normal use:** the sample was submitted from the lab host through Cherry's API, so the malware never touched the recording machine. Normally you'd upload it from the Run form.
+- **Submission:** the sample was submitted from the lab host through Cherry's API, the way live malware is submitted there. Normally you'd upload it from the Run form.
 
 ![Activity: the verdict with its ATT&CK techniques above the process, persistence and file lanes](docs/screenshots/activity.png)
 
@@ -76,20 +76,21 @@ On Windows, a simulated user moves the mouse and clicks the buttons that confirm
 
 ## Screenshots
 
-These come from a real Debian 13 guest under QEMU/KVM, recorded by `just readme-shots`. The demo sample is a harmless shell dropper: it writes an XDG autostart entry, appends a line to `.bashrc` and holds a connection to a stand-in C2. The zip also carries an ELF that is never run, so the static analysis has something to read.
+The first three rows come from a real Debian 13 guest under QEMU/KVM, recorded by `just readme-shots`; the last row is from the AWS lab. The demo sample is a harmless shell dropper: it writes an XDG autostart entry, appends a line to `.bashrc` and holds a connection to a stand-in C2. The zip also carries an ELF that is never run, so the static analysis has something to read.
 
 | | |
 |---|---|
 | ![Process tree](docs/screenshots/tree.png) **Process tree**: login, shell, the sample's process | ![ATT&CK matrix](docs/screenshots/matrix.png) **ATT&CK**: techniques by tactic, each one opens its events |
 | ![IOCs tab](docs/screenshots/iocs.png) **IOCs**: hashes, IPs, domains, URLs; copy or defang | ![Static information](docs/screenshots/static.png) **Static information** of a submitted ELF, read on the host |
 | ![Screen tab](docs/screenshots/screen.png) **Screen**: the VM's display, live, mouse and keyboard included | ![Run tab](docs/screenshots/run.png) **Run**: guest, run length, network mode, the sample |
+| ![Screen tab, Windows cloud guest](docs/screenshots/screen-windows.png) **Screen, cloud guest**: Windows Server 2025 on AWS, the analyst typing into the Notepad the sample opened | ![Linux desktop cloud guest](docs/screenshots/screen-linux.png) **Linux desktop image**: the screenshot the host took of an Ubuntu XFCE guest, with the sample's terminal |
 
 ## Guests
 
 | Guest | Status |
 |---|---|
 | Windows 10 / 11 | supported |
-| Windows Server 2025 | tested on AWS (remote guests) |
+| Windows Server 2025 | tested on AWS (remote guests), live desktop included |
 | Linux, deb family (Debian, Ubuntu) | supported (systemd, amd64); Debian 13 and Ubuntu 24.04 tested |
 | Linux, rpm family (Fedora, Rocky, Alma) | supported (systemd, amd64) |
 
@@ -99,7 +100,7 @@ The host is Linux. Cherry can drive guests in two ways:
 
 ## Known limitations
 
-- **The desktop view of cloud guests is unverified.** A remote guest has no hypervisor console, so it serves its own screen: the Windows agent installed with `-screen` (a built-in RFB server: GDI capture, SendInput) or a Linux desktop image running a VNC server, and the host connects to the guest on TCP 5900 for the Screen tab and the replay screenshots. The protocol, the host side and the agent's supervision are tested; the Windows capture and input calls have **not been run on a real Windows guest**, and no cloud guest has used any of it yet. Without a screen server the tab says why there is none. Local libvirt guests are unchanged. ([#40](https://github.com/anubhavg-icpl/cherry/issues/40), [#44](https://github.com/anubhavg-icpl/cherry/issues/44); setup and limits in [docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md).)
+- **The cloud guests' Screen tab is slow to show its first frame over a slow link.** Cloud guests serve their own screen: the Windows agent installed with `-screen`, or a Linux desktop image running a VNC server. Both were verified in the AWS lab: Windows Server 2025 (live desktop, mouse and keyboard, replay screenshots, a new password after a reboot) and an Ubuntu 24.04 XFCE image. The frames are raw pixels (1.9 MB for a full 800×600 frame), so through a slow tunnel the first frame took about 30 seconds; later updates are small. The UAC prompt and the lock screen were not tried. ([#45](https://github.com/anubhavg-icpl/cherry/issues/45); setup in [docs/REMOTE-GUESTS.md](docs/REMOTE-GUESTS.md).)
 - **Some samples stay dormant offline** (Lumma and Formbook in the lab). They likely need their live C2 before they act; "Internet, recorded" runs are not evaluated yet. ([#38](https://github.com/anubhavg-icpl/cherry/issues/38))
 - **Malware configuration extraction covers Remcos only, and is unverified on real samples.** Other families are named but their C2 addresses and keys are not parsed out. The Remcos reader follows published descriptions of the format and has been run only on synthetic files. From a memory dump it finds a configuration only if the dump kept the PE headers and the resource section. ([#39](https://github.com/anubhavg-icpl/cherry/issues/39))
 - **Packer detection is checked on real files for UPX only.** UPX-packed PE and ELF files are tested; MPRESS and the other packers (ASPack, Petite, PECompact, NsPack, VMProtect, Themida) are matched by section name and were never tried on a real packed file. ([#42](https://github.com/anubhavg-icpl/cherry/issues/42))

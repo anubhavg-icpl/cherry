@@ -3,10 +3,13 @@
 // screen_windows.go: the Windows half of the screen server (screen.go has
 // the why, the protocol with the agent and the password rules).
 //
-// NOT RUN ON WINDOWS BY ITS AUTHOR. Everything portable around it (RFB,
-// the password handshake, the helper protocol, key and button translation)
-// is tested on Linux; the calls below are checked only by cross-compiling.
-// docs/REMOTE-GUESTS.md lists what must be verified on a real guest.
+// Run on Windows Server 2025 in the AWS lab (2026-12-07): GDI capture,
+// SendInput (pointer; keys incl. shifted ones), the console-session start
+// and the firewall rule (remoteip = host only) worked. Untried there: UAC
+// prompts, the lock screen, a resolution change, a second monitor. The
+// portable parts (RFB, the password handshake, the helper protocol, key and
+// button translation) are tested on Linux; no unit test runs these calls.
+// docs/REMOTE-GUESTS.md has the status and limits.
 //
 // Starting (agent side, startScreenWindows): `cherry-agent screen -listen
 // <ip:port>` in the console user's session (console_windows.go), its

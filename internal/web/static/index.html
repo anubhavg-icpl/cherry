@@ -545,12 +545,15 @@ function vncPaint(img, x, y) {
 // A raw 800x600 frame is 1.9 MB, and the analyst's tunnel to a cloud guest can
 // run at 80 KB/s: the lab measured 30 s for the first frame. The page offers
 // the RFB zlib encoding (type 6) before Raw, and a desktop is 20-55x smaller.
-// The wire format and its spec citation are in internal/rfb/zlib.go. What this
-// side depends on:
+// The wire format is in internal/rfb/zlib.go, which cites the RFB spec
+// ("zlib Encoding", https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst).
+// What this side depends on:
 //  - ONE zlib stream per connection: each rectangle's data continues the
-//    previous one's, so there is ONE DecompressionStream("deflate") ("deflate"
-//    is the zlib format, RFC 1950) per connection, never restarted. A second
-//    stream would meet rectangle data with no header and fail.
+//    previous one's, so there is ONE DecompressionStream("deflate") per
+//    connection, never restarted. "deflate" is the zlib format of RFC 1950
+//    (Compression Standard, section 3, https://compression.spec.whatwg.org/),
+//    which is what the encoding carries; "deflate-raw" would be the wrong one.
+//    A second stream would meet rectangle data with no header and fail.
 //  - Each rectangle ends with a sync flush, so its pixels are out of the stream
 //    as soon as its last byte has been written; nothing waits for the next one.
 //    Chromium 156 behaves so, and the stream still produces output within a

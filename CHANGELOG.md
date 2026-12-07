@@ -5,6 +5,47 @@ All notable changes to Cherry. The format follows
 
 ## [Unreleased]
 
+### Added
+- The Screen tab of a remote (cloud) guest receives its screen
+  compressed (#45). The agent's screen server speaks the RFB zlib
+  encoding (type 6, `internal/rfb/zlib.go`) as well as Raw, and the page
+  asks for it first and inflates it with the browser's own
+  `DecompressionStream`; a server or a browser that cannot keeps
+  working in Raw, as before. Measured through the agent's screen server
+  on the lab's screenshots (docs/screenshots), one core, zlib BestSpeed:
+  the first frame of the Linux XFCE desktop, 800x600, is 1,920,000 bytes
+  raw and 34,571 bytes of zlib data in 15 rectangles (55x smaller,
+  1.3 ms of CPU). The Windows Server 2025 screenshot shows the desktop
+  scaled to 89% in the tab (713x535, 1,525,820 bytes raw), which is
+  74,805 bytes in 12 rectangles (20x, 1.6 ms); the native frame was not
+  captured. At the 80 KB/s of the lab's tunnel that is about 0.4 and
+  0.9 seconds, against the 30 seconds the raw frame took (arithmetic
+  from the sizes, not a measurement). The default zlib level takes 3.2
+  and 3.4 ms for 12-13 percent fewer bytes; on a photo-like frame
+  BestSpeed is 1.8 ms against 30 ms, which is why the agent, which runs
+  beside the sample, uses it (`BenchmarkFirstFrame`).
+- The page bounds what a hostile screen server can make it inflate: the
+  data's length is checked before it is read, a rectangle inflates into
+  exactly its own pixels (more is refused as it arrives, less after a 2
+  second stall), and a bad stream ends the connection with the reason on
+  screen. A frame is drawn band by band as it arrives.
+- NOT YET RE-RUN IN THE AWS LAB: the compression was checked in headless
+  Chromium 156 against the agent's own screen server, a real x11vnc and a
+  real QEMU (which both answered in zlib), and its inflater alone, on
+  real bands, in Firefox 159. Not tried: a Windows agent, Safari (a
+  browser that cannot inflate the way the page needs is detected when the
+  tab connects, and gets Raw), and a screen server that does not flush
+  after each rectangle, as x11vnc, QEMU and the agent do (it would fail
+  after the 2 second stall, with a message).
+
+### Changed
+- The Screen tab says "Receiving the first frame… N KB" from the end of
+  the handshake until the first picture is in, and "Connected" only then.
+  Before, it said "Connected" over a black canvas for as long as the
+  first frame took (#45).
+- The README's "Known limitations" entry and docs/REMOTE-GUESTS.md say
+  what the compression changed and that the lab has not timed it yet.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

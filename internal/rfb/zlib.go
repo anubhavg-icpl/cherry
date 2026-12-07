@@ -36,7 +36,9 @@ const (
 	// zlibLevel is BestSpeed on purpose. The agent runs inside the guest, next
 	// to the sample under analysis, so what it must bound is the worst case,
 	// not the typical frame. BenchmarkFirstFrame, a first 800x600 frame on one
-	// core of an i7-13620H, go1.27.3, BestSpeed against the default level:
+	// core of an i7-13620H, go1.27.3, BestSpeed (the code as it stands) against
+	// the default level (the same benchmark with zlibLevel edited to
+	// flate.DefaultCompression, not kept):
 	//
 	//	Linux desktop screenshot    1.3 ms,  34.8 KB   against   3.3 ms,  30.7 KB
 	//	Windows desktop screenshot  1.6 ms,  75.0 KB   against   3.4 ms,  65.3 KB

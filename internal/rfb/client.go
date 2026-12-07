@@ -12,6 +12,10 @@
 //   - The peer is a guest, so its sizes are hostile: the framebuffer is
 //     bounded by MaxPixels before anything is allocated, rectangles must lie
 //     inside it, and every string and skipped message has a byte limit.
+//   - It offers Raw only, never zlib: it runs on the host, beside the guest,
+//     and the slow link of #45 is the analyst's tunnel to the UI, which the
+//     page's own zlib decoder answers (zlib.go). A decompressor fed by a
+//     hostile guest would be one more thing to bound, for nothing gained here.
 package rfb
 
 import (

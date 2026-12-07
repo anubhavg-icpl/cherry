@@ -52,8 +52,12 @@
 //     shifts 16/8/0), the same bytes Windows GDI hands out, so a Raw rectangle
 //     of a client that asks for that format is a copy. Other true-colour
 //     formats are converted (pixfmt.go); colour-mapped ones are refused.
-//   - Only the Raw encoding, plus the DesktopSize pseudo-encoding when the
-//     client offers it. Raw is mandatory for every client (RFC 6143 7.7.1).
+//   - The server speaks Raw and zlib (type 6, zlib.go: the page offers it first,
+//     because a raw 800x600 frame is 1.9 MB and the analyst's link can be a
+//     slow tunnel, #45), plus the DesktopSize pseudo-encoding when the client
+//     offers it. Raw is mandatory for every client (RFC 6143 7.7.1) and stays
+//     the answer to one that lists it first or lists no zlib. The host's client
+//     asks for Raw only (client.go says why).
 package rfb
 
 import (
@@ -83,6 +87,7 @@ const (
 	msgBell             = 2
 	msgServerCutText    = 3
 	encRaw              = 0
+	encZlib             = 6
 	encDesktopSize      = -223
 	desktopSizeWire     = 1<<32 - 223 // encDesktopSize as the unsigned 32 bits on the wire
 	maxName             = 1 << 10     // longest desktop name or failure reason read from a peer

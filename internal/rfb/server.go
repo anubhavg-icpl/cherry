@@ -315,12 +315,16 @@ type clientConn struct {
 
 	// Updater-owned.
 	sentW, sentH int
-	sent         []byte // BGRX baseline of what this client has been sent; nil until the first update
-	payload      []byte
+	sent         []byte     // BGRX baseline of what this client has been sent; nil until the first update
+	payload      []byte     // the Raw update, built under the frame mutex; what zlibMessage compresses
+	parts        []wirePart // zlib clients only: where each rectangle's pixels sit in payload
+	zs           zlibStream // this connection's one zlib stream (zlib.go)
+	zout         []byte     // the zlib update, built after the frame mutex is let go
 
-	mu          sync.Mutex // guards the next three, set by the reader, read by the updater
+	mu          sync.Mutex // guards the next four, set by the reader, read by the updater
 	pf          PixelFormat
 	desktopSize bool
+	zlib        bool // the client prefers zlib to Raw: it lists encoding 6 before encoding 0, or lists 6 and no 0
 	req         request
 	gen         uint64 // bumps with every request: settle drops only the request it served
 	wake        chan struct{}
@@ -415,12 +419,21 @@ func (cl *clientConn) readLoop() error {
 			if _, err := io.ReadFull(cl.c, encs); err != nil {
 				return err
 			}
-			resize := false
+			// The list is in the client's order of preference (RFC 6143 7.5.2),
+			// so the first of Raw and zlib it names is the one it wants.
+			resize, zlib, chosen := false, false, false
 			for i := range n {
-				resize = resize || int32(binary.BigEndian.Uint32(encs[4*i:])) == encDesktopSize
+				switch enc := int32(binary.BigEndian.Uint32(encs[4*i:])); enc {
+				case encDesktopSize:
+					resize = true
+				case encRaw, encZlib:
+					if !chosen {
+						zlib, chosen = enc == encZlib, true
+					}
+				}
 			}
 			cl.mu.Lock()
-			cl.desktopSize = resize
+			cl.desktopSize, cl.zlib = resize, zlib
 			cl.mu.Unlock()
 		case msgUpdateRequest:
 			if _, err := io.ReadFull(cl.c, hdr[:9]); err != nil {
@@ -553,9 +566,9 @@ var errResized = errors.New("rfb: the screen changed size and the client does no
 // sent is false when the request was incremental and nothing has changed.
 func (cl *clientConn) update(req request, pf PixelFormat) (sent bool, err error) {
 	cl.mu.Lock()
-	resize := cl.desktopSize
+	resize, zlib := cl.desktopSize, cl.zlib
 	cl.mu.Unlock()
-	cl.payload = cl.payload[:0]
+	cl.payload, cl.parts = cl.payload[:0], cl.parts[:0]
 	err = cl.s.withFrame(func(fr Frame) error {
 		if fr.W != cl.sentW || fr.H != cl.sentH {
 			if !resize {
@@ -609,7 +622,11 @@ func (cl *clientConn) update(req request, pf PixelFormat) (sent bool, err error)
 			cl.payload = binary.BigEndian.AppendUint16(cl.payload, uint16(r.w))
 			cl.payload = binary.BigEndian.AppendUint16(cl.payload, uint16(r.h))
 			cl.payload = binary.BigEndian.AppendUint32(cl.payload, encRaw)
+			start := len(cl.payload)
 			cl.payload = pf.appendRect(cl.payload, fr.Pix, 4*fr.W, r.x, r.y, r.w, r.h)
+			if zlib {
+				cl.parts = append(cl.parts, wirePart{r, start, len(cl.payload)})
+			}
 			for row := r.y; row < r.y+r.h; row++ {
 				o := row*4*fr.W + 4*r.x
 				copy(cl.sent[o:o+4*r.w], fr.Pix[o:o+4*r.w])
@@ -620,7 +637,18 @@ func (cl *clientConn) update(req request, pf PixelFormat) (sent bool, err error)
 	if err != nil || !sent {
 		return false, err
 	}
+	out := cl.payload
+	if len(cl.parts) > 0 {
+		// Compressed here, after the frame mutex is let go: deflate is CPU-only
+		// like everything withFrame allows, but takes 1-30 ms a frame
+		// (BenchmarkFirstFrame) and every other client's capture queues on that
+		// mutex. It works on cl.payload, this client's own copy of the pixels,
+		// since withFrame's frame must not be kept.
+		if out, err = cl.zlibMessage(int(pf.BPP) / 8); err != nil {
+			return false, err
+		}
+	}
 	cl.c.SetWriteDeadline(time.Now().Add(writeTimeout))
-	_, err = cl.c.Write(cl.payload)
+	_, err = cl.c.Write(out)
 	return err == nil, err
 }

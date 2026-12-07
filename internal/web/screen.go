@@ -21,7 +21,12 @@
 //     inherits an open screen.
 //   - Bytes from the guest are passed through unparsed, as in vnc.go, but the
 //     guest is hostile here: the page bounds every size it is sent (static/
-//     index.html, VNC VIEWER section).
+//     index.html, VNC VIEWER section), including how far a zlib rectangle
+//     inflates (ZLIB RECTANGLES). That the stream is passed through is also
+//     what lets the page's own SetEncodings reach the guest: the page offers
+//     zlib, the guest's screen server answers in it, and the slow tunnel to
+//     the UI carries it compressed (#45). Parsing it here would mean
+//     inflating it here.
 package web
 
 import (

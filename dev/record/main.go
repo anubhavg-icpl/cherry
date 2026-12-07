@@ -23,9 +23,12 @@
 // run starts: N seconds time-lapsed (-speed) while the first frame arrives,
 // then -type has the "analyst" click the middle of the desktop and type
 // that text, in real time: the interactive part of an interactive sandbox.
-// The first frame is raw pixels (about 1.9 MB at 800x600), so over a slow
-// link to a cloud lab it takes tens of seconds; later updates are small. Clicks and keys go through the page's own canvas
-// handlers (CDP input events), the same path as a real analyst's.
+// The first frame was raw pixels (about 1.9 MB at 800x600), which took tens
+// of seconds over a slow link to a cloud lab; it now goes out zlib-compressed
+// (about 35-75 KB for a desktop, #45; not re-timed in the lab yet), so N can
+// be small. Later updates are small either way. Clicks and keys go through
+// the page's own canvas handlers (CDP input events), the same path as a real
+// analyst's.
 //
 //	go run ./dev/record -url http://127.0.0.1:8190 -sample s.zip -os win11 \
 //	  -net 1 -duration 120 -guest 10.77.2.20 -out docs/media/demo.mp4

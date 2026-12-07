@@ -444,15 +444,26 @@ tabs.forEach((b, i) => {
 // for remote guests (#40, #44), to the guest's own screen server after the
 // host has authenticated to it (internal/web/screen.go): either way this
 // page is offered security type None and never sees a password.
-// Supports security type None, encodings Raw, CopyRect and DesktopSize
-// (QEMU sends nothing else when only these are offered), and pointer and
-// key events. Pixels go to the canvas via ImageData only; nothing from the
-// guest reaches the DOM as markup (the desktop name and a refusal reason are
-// shown via textContent).
+// Supports security type None, encodings zlib, Raw, CopyRect and DesktopSize
+// (QEMU and x11vnc send nothing else when only these are offered; zlib is
+// offered first where this browser can inflate it, see ZLIB RECTANGLES), and
+// pointer and key events. Pixels go to the canvas via ImageData only; nothing
+// from the guest reaches the DOM as markup (the desktop name and a refusal
+// reason are shown via textContent).
 // A remote guest runs malware, so its server is hostile: every size it sends
 // is bounded before anything is allocated or waited for (VNC_MAX_PIXELS is
 // internal/rfb.MaxPixels), or a guest could stall or exhaust this tab.
-const vnc = { ws: null, buf: new Uint8Array(0), st: "", rects: 0, w: 0, h: 0, buttons: 0 };
+//
+// vnc.busy: a zlib rectangle is being inflated, which is asynchronous, so the
+// protocol loop (vncRun) is parked until it is painted or the connection
+// failed. vnc.gen counts connections: a callback that finds it changed belongs
+// to a connection that is gone and must not touch the page.
+// vnc.first, rx, mark and painted track the first frame (status text only);
+// vnc.stats counts the rectangles painted by encoding, for the e2e tests and
+// for a person with DevTools open.
+const vnc = { ws: null, buf: new Uint8Array(0), st: "", rects: 0, w: 0, h: 0, buttons: 0,
+  name: "", first: false, painted: false, rx: 0, mark: 0, tick: 0,
+  zok: false, zin: null, busy: false, gen: 0, stats: { raw: 0, zlib: 0, copy: 0 } };
 const VNC_MAX_PIXELS = 16 << 20, VNC_MAX_TEXT = 1 << 20, VNC_MAX_NAME = 1024;
 const cv = $("vnc"), cx = cv.getContext("2d");
 function vncSay(t) { $("vnc-status").textContent = t; }
@@ -466,25 +477,201 @@ function vncUpdate(incremental) { vncSend([3, incremental ? 1 : 0, ...u16(0), ..
 function vncConnect() {
   if (vnc.ws) return;
   vncSay("Connecting…");
+  vncProbe();  // the answer is needed at ServerInit, a few round trips from now
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/vnc");
   ws.binaryType = "arraybuffer";
-  Object.assign(vnc, { ws, buf: new Uint8Array(0), st: "version", rects: 0 });
+  vncDispose();
+  Object.assign(vnc, { ws, buf: new Uint8Array(0), st: "version", rects: 0, rx: 0, zok: false, painted: false, stats: { raw: 0, zlib: 0, copy: 0 } });
   $("vnc-connect").textContent = "Disconnect";
   ws.onmessage = e => {
     const add = new Uint8Array(e.data), b = new Uint8Array(vnc.buf.length + add.length);
-    b.set(vnc.buf); b.set(add, vnc.buf.length); vnc.buf = b;
-    try { while (vncStep()) {} } catch (err) { vncFail(err.message); }
+    b.set(vnc.buf); b.set(add, vnc.buf.length); vnc.buf = b; vnc.rx += add.length;
+    vncRun();
+    if (vnc.first) vncProgress();
   };
   ws.onclose = () => {
     if (vnc.ws !== ws) return;
     vnc.ws = null; $("vnc-connect").textContent = "Connect"; $("vnc-cad").disabled = true;
+    vncDispose();
     if (vnc.st === "failed") return;
     if (vnc.st === "msg") { vncSay("Disconnected."); return; }  // the last picture stays up
     vncSay("Not connected."); vncWhy("The VM is not running.");
   };
 }
-function vncFail(why) { vnc.st = "failed"; vncSay("Not connected."); vncWhy(why); if (vnc.ws) vnc.ws.close(); }
-function vncDisconnect() { if (vnc.ws) { vnc.st = "failed"; vncSay("Disconnected."); vnc.ws.close(); } }
+function vncFail(why) { vncDispose(); vnc.st = "failed"; vncSay("Not connected."); vncWhy(why); if (vnc.ws) vnc.ws.close(); }
+function vncDisconnect() { if (vnc.ws) { vncDispose(); vnc.st = "failed"; vncSay("Disconnected."); vnc.ws.close(); } }
+// vncRun feeds the buffered bytes to the protocol until it needs more or is
+// parked on an asynchronous step (vnc.busy), which calls vncRun again when done.
+function vncRun() {
+  if (vnc.busy) return;
+  try { while (!vnc.busy && vncStep()) {} } catch (err) { vncFail(err.message); }
+}
+// vncWait parks the protocol on p and re-runs the step that parked it, which
+// consumed nothing, once p settles. p must never reject.
+function vncWait(p) {
+  const gen = vnc.gen;
+  vnc.busy = true;
+  p.then(() => { if (vnc.gen === gen) { vnc.busy = false; vncRun(); } });
+  return false;
+}
+// vncDispose ends everything asynchronous that belongs to the connection that
+// is going away: the inflater, the progress timer, and any callback in flight.
+function vncDispose() {
+  vnc.gen++; vnc.busy = false; vnc.first = false;
+  clearTimeout(vnc.tick); vnc.tick = 0;
+  if (vnc.zin) { vnc.zin.dispose(); vnc.zin = null; }
+}
+// vncProgress keeps the status moving while the first frame is on its way: over
+// a slow link that is many seconds of black canvas (#45). At most once a second,
+// because the status is a live region that a screen reader announces.
+function vncProgress() {
+  if (vnc.tick) return;
+  vnc.tick = setTimeout(() => {
+    vnc.tick = 0;
+    const got = vnc.rx - vnc.mark;
+    if (vnc.first && got > 0) vncSay("Receiving the first frame… " + Math.ceil(got / 1024) + " KB");
+  }, 1000);
+}
+// vncPaint draws one rectangle whose pixels are on the wire's B,G,R,X layout
+// (see the SetPixelFormat in the init step) into img.data, converting them in place.
+function vncPaint(img, x, y) {
+  const px = img.data;
+  for (let i = 0; i < px.length; i += 4) { const b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; px[i + 3] = 255; }
+  cx.putImageData(img, x, y);
+  vnc.painted = true;
+}
+
+// === ZLIB RECTANGLES (#45) ===
+// A raw 800x600 frame is 1.9 MB, and the analyst's tunnel to a cloud guest can
+// run at 80 KB/s: the lab measured 30 s for the first frame. The page offers
+// the RFB zlib encoding (type 6) before Raw, and a desktop is 20-55x smaller.
+// The wire format is in internal/rfb/zlib.go, which cites the RFB spec
+// ("zlib Encoding", https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst).
+// What this side depends on:
+//  - ONE zlib stream per connection: each rectangle's data continues the
+//    previous one's, so there is ONE DecompressionStream("deflate") per
+//    connection, never restarted. "deflate" is the zlib format of RFC 1950
+//    (Compression Standard, section 3, https://compression.spec.whatwg.org/),
+//    which is what the encoding carries; "deflate-raw" would be the wrong one.
+//    A second stream would meet rectangle data with no header and fail.
+//  - Each rectangle ends with a sync flush, so its pixels are out of the stream
+//    as soon as its last byte has been written; nothing waits for the next one.
+//    Chromium 156 behaves so, and the stream still produces output within a
+//    rectangle as the bytes come in. Other engines are unverified, so
+//    vncProbeZlib asks the browser the question on a known sample, and the page
+//    offers Raw only where the answer is no.
+//  - The stream is hostile input. Each rectangle inflates straight into the
+//    ImageData it paints, so its output is exactly w*h*4 bytes: more is refused
+//    the moment it arrives, less after the stall timeout. The input is fed in
+//    small pieces, because deflate expands up to ~1032:1 (16 KB of compressed
+//    zeros made 16 MiB in Chromium 156) and one piece must not be able to
+//    hand this tab megabytes beyond the check. Any failure ends the connection
+//    through vncFail, with the reason on screen.
+const VNC_ZPIECE = 2048;   // bytes written to the inflater at a time: 2 KB can expand to ~2 MB
+const VNC_ZSTALL = 2000;   // ms without output after the last byte of a rectangle before it is called short
+// Two chunks of ONE zlib stream, each ended by a sync flush as the screen server ends a rectangle: 256
+// bytes (i*37+11)&255, then the same 256 bytes as a back-reference into the first chunk's window, which
+// only an inflater that kept its state across chunks gets right. Made with one Go compress/zlib writer at
+// BestSpeed, Write then Flush, twice, on those 256 bytes (with 64 bytes the second chunk came out as
+// another stored block, not a back-reference).
+const VNC_ZPROBE = ["eAEAAAH//gswVXqfxOkOM1h9osfsETZbgKXK7xQ5XoOozfIXPGGGq9D1Gj9kia7T+B1CZ4yx1vsgRWqPtNn+I0htkrfcASZLcJW63wQpTnOYveIHLFF2m8DlCi9UeZ7D6A0yV3yhxusQNVp/pMnuEzhdgqfM8RY7YIWqz/QZPmOIrdL3HEFmi7DV+h9EaY6z2P0iR2yRttsAJUpvlLneAyhNcpe84QYrUHWav+QJLlN4ncLnDDFWe6DF6g80WX6jyO0SN1yBpsvwFTpfhKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5C12v8kSW6TuN0CJ0xxlrvgBSpPdJm+4wgtUnecweYAAAD//w==", "Gun+BwAAAP//"];
+// vncTask resolves in a later macrotask, by which time every promise reaction
+// already queued has run.
+const vncTask = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
+class VncInflater {
+  constructor() {
+    const ds = new DecompressionStream("deflate");
+    this.w = ds.writable.getWriter();
+    this.r = ds.readable.getReader();
+    this.dst = null;   // the rectangle in flight: the pixels it inflates to land here
+    this.n = 0;        // how many of them have
+    this.err = null;
+    this.wake = null;
+    this.pump();
+  }
+  // pump takes the output as it appears. A stream nobody reads stops accepting
+  // input (backpressure), so it runs for the life of the connection.
+  async pump() {
+    try {
+      for (;;) {
+        const { value, done } = await this.r.read();
+        if (done) return;
+        if (value.length === 0) continue;
+        if (!this.dst || this.n + value.length > this.dst.length) return this.fail(new Error("they are longer than the rectangle they belong to"));
+        this.dst.set(value, this.n); this.n += value.length;
+        this.poke();
+      }
+    } catch (e) { this.fail(e); }
+  }
+  poke() { const f = this.wake; this.wake = null; if (f) f(); }
+  // progress resolves true at the next output or failure, false after ms of neither.
+  progress(ms) {
+    return new Promise(res => {
+      const t = setTimeout(() => { this.wake = null; res(false); }, ms);
+      this.wake = () => { clearTimeout(t); res(true); };
+    });
+  }
+  fail(e) { if (!this.err) { this.err = e; this.dispose(); } }
+  dispose() {
+    this.dst = null;
+    if (!this.err) this.err = new Error("the connection ended");
+    this.w.abort().catch(() => {}); this.r.cancel().catch(() => {});
+    this.poke();
+  }
+  // rect inflates the next rectangle's data z into dst, whose length is exactly
+  // the pixels the rectangle has. It rejects, and the inflater is dead, if z is not
+  // valid, yields more or fewer bytes than that, or stalls.
+  async rect(z, dst, stall = VNC_ZSTALL) {
+    if (this.err) throw this.err;
+    this.dst = dst; this.n = 0;
+    try {
+      for (let o = 0; o < z.length; o += VNC_ZPIECE) {
+        await this.w.write(z.subarray(o, o + VNC_ZPIECE));
+        if (this.err) throw this.err;
+      }
+      while (this.n < dst.length && !this.err) {
+        if (!await this.progress(stall)) throw new Error("they end before the rectangle does");
+      }
+      await vncTask();  // output still queued behind the last byte of the rectangle means it was too long
+      if (this.err) throw this.err;
+    } catch (e) {
+      this.fail(e);
+      throw this.err;
+    }
+    this.dst = null;
+  }
+}
+// vncZlib: whether this browser can inflate zlib rectangles; null until vncProbe has the answer.
+let vncZlib = null, vncProbed = null;
+function vncProbe() { return vncProbed || (vncProbed = vncProbeZlib().then(ok => { vncZlib = ok; })); }
+// vncProbeZlib never rejects: whatever goes wrong, the answer is "no".
+async function vncProbeZlib() {
+  let zin = null;
+  try {
+    if (typeof DecompressionStream !== "function") return false;
+    zin = new VncInflater();
+    for (const c of VNC_ZPROBE) {
+      const out = new Uint8Array(256);
+      await zin.rect(Uint8Array.from(atob(c), ch => ch.charCodeAt(0)), out, 1000);
+      if (out.some((v, i) => v !== ((i * 37 + 11) & 255))) return false;
+    }
+    return true;
+  } catch (_) { return false; } finally { if (zin) zin.dispose(); }
+}
+// vncInflate parks the protocol while one zlib rectangle's data z is inflated
+// and painted; the caller has validated x, y, w, h and the size of z.
+function vncInflate(z, x, y, w, h) {
+  const gen = vnc.gen, img = w && h ? cx.createImageData(w, h) : null;
+  vnc.busy = true;
+  if (!vnc.zin) vnc.zin = new VncInflater();
+  vnc.zin.rect(z, img ? img.data : new Uint8Array(0)).then(() => {
+    if (vnc.gen !== gen) return;
+    if (img) vncPaint(img, x, y);
+    vnc.stats.zlib++; vnc.rects--; vnc.busy = false; vncRun();
+  }).catch(err => {
+    if (vnc.gen === gen) vncFail("the VNC server sent bad compressed pixels (" + err.message + ")");
+  });
+}
 // vncStep consumes one protocol unit from vnc.buf; false = needs more bytes.
 function vncStep() {
   const b = vnc.buf, dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -519,12 +706,18 @@ function vncStep() {
     if (nl > VNC_MAX_NAME) throw new Error("the VNC server sent an oversized desktop name");
     if (!vncSizeOK(dv.getUint16(0), dv.getUint16(2))) throw new Error("the VNC server announced a " + dv.getUint16(0) + "x" + dv.getUint16(2) + " screen");
     if (b.length < 24 + nl) return false;
+    if (vncZlib === null) return vncWait(vncProbe());  // the probe is a few ms; waiting keeps the offer deterministic
     vncResize(dv.getUint16(0), dv.getUint16(2));
     // 32bpp true colour, little-endian, red<<16 green<<8 blue: bytes B,G,R,X.
     vncSend([0, 0, 0, 0, 32, 24, 0, 1, ...u16(255), ...u16(255), ...u16(255), 16, 8, 0, 0, 0, 0]);
-    vncSend([2, 0, ...u16(3), ...u32(0), ...u32(1), ...u32(-223)]);  // Raw, CopyRect, DesktopSize
+    // Most preferred first (RFC 6143 7.5.2): zlib, then Raw, which every server can send.
+    vnc.zok = vncZlib;
+    vncSend([2, 0, ...u16(vnc.zok ? 4 : 3), ...(vnc.zok ? u32(6) : []), ...u32(0), ...u32(1), ...u32(-223)]);
     vncUpdate(false);
-    vncSay("Connected: " + new TextDecoder().decode(b.subarray(24, 24 + nl)));
+    // "Connected" is said when the first frame is in (see the end of an update below): until then the canvas is black.
+    vnc.name = new TextDecoder().decode(b.subarray(24, 24 + nl));
+    vnc.first = true; vnc.painted = false; vnc.mark = vnc.rx - (b.length - 24 - nl);
+    vncSay("Receiving the first frame…");
     vncWhy("");
     $("vnc-cad").disabled = false;
     vnc.st = "msg"; return take(24 + nl);
@@ -543,7 +736,11 @@ function vncStep() {
     default: throw new Error("unknown VNC message " + b[0]);
     }
   case "rect": {
-    if (vnc.rects === 0) { vnc.st = "msg"; vncUpdate(true); return true; }
+    if (vnc.rects === 0) {
+      vnc.st = "msg"; vncUpdate(true);
+      if (vnc.first && vnc.painted) { vnc.first = false; vncSay("Connected: " + vnc.name); }
+      return true;
+    }
     if (b.length < 12) return false;
     const x = dv.getUint16(0), y = dv.getUint16(2), w = dv.getUint16(4), h = dv.getUint16(6), enc = dv.getInt32(8);
     // DesktopSize rectangles carry the new size, not a position: every other kind must lie on the screen.
@@ -552,18 +749,27 @@ function vncStep() {
       const n = w * h * 4;
       if (b.length < 12 + n) return false;
       if (w && h) {
-        const img = cx.createImageData(w, h), px = img.data, src = b.subarray(12, 12 + n);
-        for (let i = 0; i < n; i += 4) { px[i] = src[i + 2]; px[i + 1] = src[i + 1]; px[i + 2] = src[i]; px[i + 3] = 255; }
-        cx.putImageData(img, x, y);
+        const img = cx.createImageData(w, h);
+        img.data.set(b.subarray(12, 12 + n));
+        vncPaint(img, x, y);
       }
-      vnc.rects--; return take(12 + n);
+      vnc.stats.raw++; vnc.rects--; return take(12 + n);
+    }
+    if (enc === 6 && vnc.zok) {  // zlib; a server that sends it unasked gets "unsupported" below
+      if (b.length < 16) return false;
+      const n = w * h * 4, zl = dv.getUint32(12);
+      // deflate's own worst case (stored blocks) is n + a few bytes per 64 KB; this is generous, and bounded.
+      if (zl > n + (n >> 2) + 1024) throw new Error("the VNC server sent " + zl + " bytes of compressed pixels for a " + w + "x" + h + " rectangle");
+      if (b.length < 16 + zl) return false;
+      vncInflate(b.subarray(16, 16 + zl), x, y, w, h);  // a view: vnc.buf is replaced, never written into, as bytes arrive
+      return take(16 + zl);
     }
     if (enc === 1) {
       if (b.length < 16) return false;
       const sx = dv.getUint16(12), sy = dv.getUint16(14);
       if (sx + w > vnc.w || sy + h > vnc.h) throw new Error("the VNC server sent a copy from outside its screen");
-      if (w && h) cx.drawImage(cv, sx, sy, w, h, x, y, w, h);
-      vnc.rects--; return take(16);
+      if (w && h) { cx.drawImage(cv, sx, sy, w, h, x, y, w, h); vnc.painted = true; }
+      vnc.stats.copy++; vnc.rects--; return take(16);
     }
     if (enc === -223) {
       if (!vncSizeOK(w, h)) throw new Error("the VNC server announced a " + w + "x" + h + " screen");

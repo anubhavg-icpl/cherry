@@ -1,6 +1,8 @@
 package rfb
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/des"
 	"encoding/binary"
@@ -120,6 +122,7 @@ func startServer(t *testing.T, screen FrameSource, sink InputSink, opts ...func(
 type tc struct {
 	t *testing.T
 	c net.Conn
+	z refInflater // the connection's one zlib stream, for update
 }
 
 func dial(t *testing.T, addr string) *tc {
@@ -130,7 +133,7 @@ func dial(t *testing.T, addr string) *tc {
 	}
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(10 * time.Second))
-	return &tc{t, c}
+	return &tc{t: t, c: c}
 }
 
 func (c *tc) read(n int) []byte {
@@ -209,11 +212,24 @@ func (c *tc) request(incremental bool, x, y, w, h int) {
 type gotRect struct {
 	x, y, w, h int
 	enc        int32
-	pix        []byte
+	pix        []byte // the rectangle's pixels: Raw as sent, zlib as the reference inflater decoded them
+	zlen       int    // zlib only: the length of zlibData
+	zdata      []byte // zlib only: zlibData itself
+}
+
+// setEncodings writes a SetEncodings message listing encs, most preferred first.
+func (c *tc) setEncodings(encs ...int32) {
+	c.t.Helper()
+	b := append([]byte{msgSetEncodings, 0}, u16(len(encs))...)
+	for _, e := range encs {
+		b = binary.BigEndian.AppendUint32(b, uint32(e))
+	}
+	c.write(b...)
 }
 
 // update reads one FramebufferUpdate whose rectangles carry bpp/8 bytes per
-// pixel (Raw) or none (pseudo-encodings).
+// pixel (Raw), a zlib stream chunk that inflates to that many (zlib), or
+// nothing (pseudo-encodings).
 func (c *tc) update(bpp int) []gotRect {
 	c.t.Helper()
 	if h := c.read(4); h[0] != 0 {
@@ -222,15 +238,53 @@ func (c *tc) update(bpp int) []gotRect {
 		var out []gotRect
 		for range binary.BigEndian.Uint16(h[2:]) {
 			rh := c.read(12)
-			r := gotRect{int(binary.BigEndian.Uint16(rh)), int(binary.BigEndian.Uint16(rh[2:])), int(binary.BigEndian.Uint16(rh[4:])), int(binary.BigEndian.Uint16(rh[6:])), int32(binary.BigEndian.Uint32(rh[8:])), nil}
-			if r.enc == encRaw {
+			r := gotRect{x: int(binary.BigEndian.Uint16(rh)), y: int(binary.BigEndian.Uint16(rh[2:])), w: int(binary.BigEndian.Uint16(rh[4:])), h: int(binary.BigEndian.Uint16(rh[6:])), enc: int32(binary.BigEndian.Uint32(rh[8:]))}
+			switch r.enc {
+			case encRaw:
 				r.pix = c.read(r.w * r.h * bpp / 8)
+			case encZlib:
+				r.zlen = int(binary.BigEndian.Uint32(c.read(4)))
+				r.zdata = c.read(r.zlen)
+				r.pix = c.z.rect(c.t, r.zdata, r.w*r.h*bpp/8)
 			}
 			out = append(out, r)
 		}
 		return out
 	}
 	return nil
+}
+
+// refInflater is the reference decoder of the zlib encoding, written from the
+// spec's words and sharing nothing with zlib.go: ONE stdlib zlib reader over
+// the zlibData of every rectangle, in order ("a single zlib stream object is
+// used for a given RFB connection"). Its source is only what the rectangle
+// itself carried, so a server that did not flush at the end of a rectangle
+// (the reader runs dry: unexpected EOF) or that started a new stream for the
+// next one (a second zlib header: corrupt input) fails here.
+type refInflater struct {
+	src bytes.Buffer
+	zr  io.ReadCloser
+}
+
+// rect inflates the next rectangle's zlibData, which must be exactly n bytes of pixels.
+func (z *refInflater) rect(t *testing.T, data []byte, n int) []byte {
+	t.Helper()
+	z.src.Write(data)
+	if z.zr == nil {
+		zr, err := zlib.NewReader(&z.src)
+		if err != nil {
+			t.Fatalf("zlib header of the first rectangle: %v", err)
+		}
+		z.zr = zr
+	}
+	out := make([]byte, n)
+	if _, err := io.ReadFull(z.zr, out); err != nil {
+		t.Fatalf("inflating a %d byte zlib rectangle into %d pixel bytes: %v", len(data), n, err)
+	}
+	if z.src.Len() != 0 {
+		t.Fatalf("%d bytes of the rectangle's zlibData are left after its %d pixel bytes", z.src.Len(), n)
+	}
+	return out
 }
 
 // silent asserts the server sends nothing within d.

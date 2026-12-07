@@ -108,7 +108,7 @@ func TestRoundTripScreenUpdateAndInput(t *testing.T) {
 	// ... until a pixel does, and then only that pixel comes.
 	screen.set(9, 11, 250, 1, 2)
 	rects = c.update(32)
-	if len(rects) != 1 || !reflect.DeepEqual(rects[0], gotRect{9, 11, 1, 1, encRaw, []byte{2, 1, 250, 0}}) {
+	if len(rects) != 1 || !reflect.DeepEqual(rects[0], gotRect{x: 9, y: 11, w: 1, h: 1, enc: encRaw, pix: []byte{2, 1, 250, 0}}) {
 		t.Fatalf("incremental update %+v", rects)
 	}
 }
@@ -176,7 +176,8 @@ func TestServeStopsWithItsContextAndHangsUpClients(t *testing.T) {
 }
 
 // Clients ask for the pixel format they want; a 16-bit RGB565 client and a
-// big-endian 32-bit one each get their own bytes for the same pixel.
+// big-endian 32-bit one each get their own bytes for the same pixel, in Raw
+// and inside zlib (whose data is Raw in the client's format, zlib.go).
 func TestEachClientGetsItsRequestedPixelFormat(t *testing.T) {
 	screen := newFakeScreen(8, 8)
 	screen.set(1, 2, 0xff, 0x80, 0x08)
@@ -191,14 +192,20 @@ func TestEachClientGetsItsRequestedPixelFormat(t *testing.T) {
 		{"ARGB big-endian 32", PixelFormat{BPP: 32, Depth: 24, BigEndian: true, TrueColour: true, RMax: 255, GMax: 255, BMax: 255, RShift: 16, GShift: 8, BShift: 0}, []byte{0, 0xff, 0x80, 0x08}},
 		{"RGB332", PixelFormat{BPP: 8, Depth: 8, TrueColour: true, RMax: 7, GMax: 7, BMax: 3, RShift: 5, GShift: 2, BShift: 0}, []byte{0xf0}},
 	} {
-		c := dial(t, addr)
-		c.open()
-		c.write(append([]byte{0, 0, 0, 0}, tt.pf.marshal()...)...)
-		c.request(false, 0, 0, 8, 8)
-		rects := c.update(int(tt.pf.BPP))
-		got := rects[0].pix[(2*8+1)*int(tt.pf.BPP)/8:][:tt.pf.BPP/8]
-		if !bytes.Equal(got, tt.want) {
-			t.Errorf("%s: pixel (1,2) = % x, want % x", tt.name, got, tt.want)
+		for _, enc := range []int32{encRaw, encZlib} {
+			c := dial(t, addr)
+			c.open()
+			c.write(append([]byte{0, 0, 0, 0}, tt.pf.marshal()...)...)
+			c.setEncodings(enc)
+			c.request(false, 0, 0, 8, 8)
+			rects := c.update(int(tt.pf.BPP))
+			if len(rects) != 1 || rects[0].enc != enc {
+				t.Fatalf("%s: answered %+v, want one rectangle of encoding %d", tt.name, rects, enc)
+			}
+			got := rects[0].pix[(2*8+1)*int(tt.pf.BPP)/8:][:tt.pf.BPP/8]
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("%s, encoding %d: pixel (1,2) = % x, want % x", tt.name, enc, got, tt.want)
+			}
 		}
 	}
 }
